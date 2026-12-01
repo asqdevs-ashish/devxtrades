@@ -4,7 +4,7 @@ const PORT = process.env.PLAYWRIGHT_PORT ?? "3211";
 const BASE_URL = process.env.BASE_URL ?? `http://127.0.0.1:${PORT}`;
 
 /**
- * E2E runs against an isolated SQLite file (data/e2e-test.db) so it never touches your real
+ * E2E runs against an isolated SQLite file (data/e2e/e2e-test.db, backups in data/e2e/backups) so it never touches your real
  * data/devxtrades.db. The database is recreated per run by scripts/e2e-reset.mjs.
  * Runs against a production build (next build + next start), which is how the installed PWA runs.
  */
@@ -32,6 +32,6 @@ export default defineConfig({
         url: BASE_URL,
         reuseExistingServer: false,
         timeout: 300_000,
-        env: { SQLITE_DATABASE_PATH: "data/e2e-test.db" },
+        env: { SQLITE_DATABASE_PATH: "data/e2e/e2e-test.db" },
       },
 });

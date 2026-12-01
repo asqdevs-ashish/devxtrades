@@ -12,7 +12,7 @@ listed below).
 | ESLint | `npm run lint` | ✅ 0 errors, 0 warnings |
 | Unit tests | `npm test` | ✅ **10 files, 93/93 passed** |
 | Production build | `npm run build` | ✅ compiled, 33 routes, no warnings |
-| E2E (production build, isolated `data/e2e-test.db`) | `npm run test:e2e` | ✅ **27 passed, 0 failed, 17 skipped** (desktop 1440×900 + Pixel 7) in 2.1 min |
+| E2E (production build, isolated `data/e2e/e2e-test.db`) | `npm run test:e2e` | ✅ **27 passed, 0 failed, 17 skipped** (desktop 1440×900 + Pixel 7) in 2.1 min |
 | Live provider probes | API + WebSocket probes (see §4) | ✅ keyless providers live; key providers BLOCKED on keys |
 
 ## 2. Unit tests (93)
