@@ -1,5 +1,5 @@
 /* DEVXTRADES service worker — offline app shell, never stale prices. */
-const VERSION = "dx-v1";
+const VERSION = "dx-v2";
 const SHELL_CACHE = `${VERSION}-shell`;
 const STATIC_CACHE = `${VERSION}-static`;
 
@@ -70,17 +70,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (url.pathname.startsWith("/_next/static/") || /\.(css|js|png|jpg|svg|webp|woff2?)$/.test(url.pathname)) {
+  // Static assets: network first (fresh code after every update, correct in dev), cache only as the offline
+  // fallback. Production chunks are content-hashed and HTTP-cached by the browser anyway.
+  if (url.pathname.startsWith("/_next/static/") || /.(css|js|png|jpg|svg|webp|woff2?)$/.test(url.pathname)) {
     event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request).then((response) => {
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
             const copy = response.clone();
             caches.open(STATIC_CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined);
-            return response;
-          }),
-      ),
+          }
+          return response;
+        })
+        .catch(async () => (await caches.match(request)) || Response.error()),
     );
     return;
   }

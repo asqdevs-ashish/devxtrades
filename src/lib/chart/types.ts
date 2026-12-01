@@ -48,26 +48,62 @@ export interface ChartPoint {
 }
 
 export type DrawingType =
+  // lines
   | "horizontal"
   | "vertical"
   | "trendline"
   | "ray"
   | "extended"
   | "hray"
+  | "hsegment"
+  | "vsegment"
+  | "arrow"
+  // shapes
   | "rectangle"
+  | "circle"
   | "ellipse"
   | "triangle"
+  | "polygon"
+  | "polyline"
+  | "arc"
+  // channels
   | "channel"
+  | "priceChannel"
+  | "regression"
+  | "pitchfork"
+  // fibonacci
   | "fibRetracement"
   | "fibExtension"
+  | "fibExtensionLevels"
   | "fibFan"
+  | "fibArcs"
+  | "fibTimeZones"
+  | "fibChannel"
+  // gann
+  | "gannFan"
+  | "gannBox"
+  | "gannSquare"
+  // patterns
+  | "elliottImpulse"
+  | "elliottCorrection"
+  | "abcd"
+  | "headShoulders"
+  // annotation
   | "text"
-  | "arrow"
+  | "note"
+  | "callout"
   | "brush"
+  | "highlighter"
+  | "path"
+  | "priceLabel"
+  // measure
   | "measure"
+  | "priceRange"
+  | "dateRange"
+  | "barsPattern"
+  // trading
   | "longPosition"
-  | "shortPosition"
-  | "priceLabel";
+  | "shortPosition";
 
 export interface Drawing {
   id: string;
@@ -121,6 +157,12 @@ export interface RiskSettings {
   accountBalance: number;
   riskPercent: number;
   accountCurrency: string;
+  /** Units per 1.00 lot / contract (FX 100,000). */
+  contractSize?: number;
+  /** FX pip size (0.0001 or 0.01). */
+  pipSize?: number | null;
+  /** Quote currency of the instrument, for P/L labelling. */
+  quoteCurrency?: string;
 }
 
 export interface ChartView {
@@ -155,6 +197,8 @@ export interface ChartOptions {
   showCrosshair: boolean;
   drawingsVisible: boolean;
   drawingsLocked: boolean;
+  /** Snap drawing points to the nearest OHLC value of the bar. */
+  magnet?: boolean;
   risk: RiskSettings;
   precision: number;
 }

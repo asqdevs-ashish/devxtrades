@@ -13,6 +13,7 @@ import { useOnlineStatus } from "@/hooks/useQuotes";
 import { formatCompact } from "@/lib/market/sessions";
 import { Btn, IconBtn, Select, StatusBadge, Toggle } from "../ui";
 import { PROVIDER_LABELS } from "@/lib/providers/catalog";
+import { DRAWABLE_TYPES, DRAWING_TOOLS, TOOL_GROUPS } from "@/lib/chart/drawings";
 import { Icon } from "../icons";
 import { SymbolSearch } from "../SymbolSearch";
 import { DrawingToolbar } from "./DrawingToolbar";
@@ -20,28 +21,7 @@ import { IndicatorManager } from "./IndicatorManager";
 
 const QUICK_TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1D", "1W"];
 
-const DRAWING_TYPES = new Set([
-  "horizontal",
-  "vertical",
-  "trendline",
-  "ray",
-  "extended",
-  "hray",
-  "rectangle",
-  "ellipse",
-  "triangle",
-  "channel",
-  "fibRetracement",
-  "fibExtension",
-  "fibFan",
-  "text",
-  "arrow",
-  "brush",
-  "measure",
-  "longPosition",
-  "shortPosition",
-  "priceLabel",
-]);
+const DRAWING_TYPES = DRAWABLE_TYPES;
 
 export function ChartPanel({
   slotIndex,
@@ -189,7 +169,15 @@ export function ChartPanel({
       drawingsLocked: locked,
       themeMode: settings.theme,
       precision: instrument?.pricePrecision ?? 2,
-      risk: { accountBalance: settings.accountBalance, riskPercent: settings.riskPercent, accountCurrency: "USD" },
+      magnet: settings.magnet,
+      risk: {
+        accountBalance: settings.accountBalance,
+        riskPercent: settings.riskPercent,
+        accountCurrency: "USD",
+        contractSize: instrument?.contractSize,
+        pipSize: instrument?.pipSize,
+        quoteCurrency: instrument?.quote,
+      },
     });
   }, [settings, hidden, locked, instrument]);
 
@@ -582,6 +570,27 @@ export function ChartPanel({
               engineRef.current?.deleteSelected();
               setSelectedId(null);
             }}
+            magnet={Boolean(settings.magnet)}
+            onToggleMagnet={() => updateSettings({ magnet: !settings.magnet })}
+            drawings={drawingList}
+            onUpdateDrawing={(id, patch) => {
+              flushPending();
+              setDrawings(key, drawingList.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+            }}
+            onDeleteDrawing={(id) => {
+              flushPending();
+              setDrawings(key, drawingList.filter((d) => d.id !== id));
+              if (selectedId === id) setSelectedId(null);
+            }}
+            onSelectDrawing={(id) => {
+              setTool("cursor");
+              engineRef.current?.select(id);
+            }}
+            onClearAll={() => {
+              flushPending();
+              setDrawings(key, []);
+              setSelectedId(null);
+            }}
           />
         </div>
         <div className="relative min-h-0 min-w-0 flex-1">
@@ -657,37 +666,35 @@ export function ChartPanel({
                 <Icon name="x" size={16} />
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-1.5 p-3">
-              {[
-                ["cursor", "Cursor"],
-                ["horizontal", "H-line"],
-                ["vertical", "V-line"],
-                ["trendline", "Trendline"],
-                ["ray", "Ray"],
-                ["rectangle", "Rectangle"],
-                ["ellipse", "Ellipse"],
-                ["triangle", "Triangle"],
-                ["channel", "Channel"],
-                ["fibRetracement", "Fib retr."],
-                ["fibExtension", "Fib ext."],
-                ["fibFan", "Fib fan"],
-                ["brush", "Brush"],
-                ["text", "Text"],
-                ["measure", "Measure"],
-                ["longPosition", "Long"],
-                ["shortPosition", "Short"],
-                ["arrow", "Arrow"],
-              ].map(([type, label]) => (
-                <button
-                  key={type}
-                  className={`btn justify-center py-2 ${tool === type ? "btn-active" : ""}`}
-                  onClick={() => {
-                    setTool(type);
-                    setShowMobileTools(false);
-                  }}
-                >
-                  {label}
-                </button>
+            <div className="flex flex-col gap-2 p-3">
+              <button
+                className={`btn justify-center py-2 ${tool === "cursor" ? "btn-active" : ""}`}
+                onClick={() => {
+                  setTool("cursor");
+                  setShowMobileTools(false);
+                }}
+              >
+                Cursor (select / move)
+              </button>
+              {TOOL_GROUPS.map((group) => (
+                <div key={group}>
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">{group}</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {DRAWING_TOOLS.filter((t) => t.group === group).map((t) => (
+                      <button
+                        key={t.type}
+                        className={`btn justify-center py-2 text-[11px] ${tool === t.type ? "btn-active" : ""}`}
+                        title={t.hint}
+                        onClick={() => {
+                          setTool(t.type);
+                          setShowMobileTools(false);
+                        }}
+                      >
+                        {t.short ?? t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
             <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border)] px-4 py-3">
@@ -696,6 +703,15 @@ export function ChartPanel({
               </Btn>
               <Btn onClick={() => setLocked((v) => !v)} active={locked}>
                 {locked ? "Unlock" : "Lock"} drawings
+              </Btn>
+              <Btn onClick={() => updateSettings({ magnet: !settings.magnet })} active={Boolean(settings.magnet)}>
+                Magnet
+              </Btn>
+              <Btn onClick={undo} disabled={!canUndo}>
+                Undo
+              </Btn>
+              <Btn onClick={redo} disabled={!canRedo}>
+                Redo
               </Btn>
               <span className="text-[10px] text-[var(--text-muted)]">
                 {serverStatus?.dataMode === "demo" ? "demo data" : "live data"}
@@ -726,7 +742,7 @@ function DrawingInspector({
     <div className="absolute bottom-2 left-2 z-20 w-[236px] rounded-md border border-[var(--border-strong)] bg-[var(--panel)]/95 p-2 shadow-xl backdrop-blur">
       <div className="mb-1.5 flex items-center justify-between">
         <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-          {drawing.type}
+          {DRAWING_TOOLS.find((t) => t.type === drawing.type)?.label ?? drawing.type}
         </span>
         <button className="tool-grid-btn" onClick={onClose} aria-label="Deselect">
           <Icon name="x" size={13} />
@@ -748,7 +764,7 @@ function DrawingInspector({
           <input
             type="number"
             min={1}
-            max={6}
+            max={drawing.type === "highlighter" ? 30 : 8}
             step={0.5}
             className="input w-14 px-1 py-0.5"
             value={style.lineWidth}
@@ -783,7 +799,7 @@ function DrawingInspector({
           />
         </label>
       </div>
-      {["text", "priceLabel", "note", "longPosition", "shortPosition", "rectangle", "measure"].includes(drawing.type) ? (
+      {["text", "priceLabel", "note", "callout", "horizontal", "trendline", "longPosition", "shortPosition", "rectangle", "measure"].includes(drawing.type) ? (
         <div className="mt-1.5 flex gap-1">
           <input
             key={drawing.id}
@@ -794,6 +810,23 @@ function DrawingInspector({
             onKeyDown={(e) => e.key === "Enter" && onUpdate({ text: e.currentTarget.value })}
           />
         </div>
+      ) : null}
+      {drawing.fibRatios ? (
+        <label className="mt-1.5 flex flex-col gap-0.5 text-[10px] text-[var(--text-muted)]">
+          Levels (comma separated)
+          <input
+            key={`fib-${drawing.id}`}
+            className="input num px-1.5 py-1 text-[11px]"
+            defaultValue={drawing.fibRatios.join(", ")}
+            onBlur={(e) => {
+              const ratios = e.target.value
+                .split(",")
+                .map((v) => Number(v.trim()))
+                .filter((v) => Number.isFinite(v));
+              if (ratios.length) onUpdate({ fibRatios: ratios });
+            }}
+          />
+        </label>
       ) : null}
       <div className="mt-2 flex items-center gap-1">
         <Btn onClick={() => onUpdate({ locked: !drawing.locked })} active={drawing.locked} title="Lock object">

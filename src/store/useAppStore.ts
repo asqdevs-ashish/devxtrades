@@ -121,6 +121,7 @@ export interface AppSettings {
   notificationsEnabled: boolean;
   timezone: string;
   preferredProviders: Record<string, string>;
+  magnet: boolean;
 }
 
 interface ChartSlot {
@@ -297,6 +298,7 @@ export const useAppStore = create<AppState>()(
         notificationsEnabled: false,
         timezone: "local",
         preferredProviders: {},
+        magnet: false,
       },
       slots: [
         { instrumentId: DEFAULT_SYMBOL, timeframe: "15m" },

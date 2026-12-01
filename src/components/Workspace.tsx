@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "@/store/useAppStore";
 import { useAlertEngine } from "@/hooks/useAlertEngine";
 import { AppTopBar } from "./AppTopBar";
@@ -37,6 +37,28 @@ export function Workspace() {
 
   const [bottomTab, setBottomTab] = useState<BottomTab>("alerts");
   const [bottomOpen, setBottomOpen] = useState(true);
+  const [panelH, setPanelH] = useState(220);
+  const dragRef = useRef<{ startY: number; startH: number } | null>(null);
+
+  // Bottom panel height: remembered per device; default about a quarter of the window.
+  useEffect(() => {
+    try {
+      const saved = Number(localStorage.getItem("devxtrades:bottom-h"));
+      const open = localStorage.getItem("devxtrades:bottom-open");
+      setPanelH(saved > 80 ? saved : Math.round(Math.min(300, Math.max(150, window.innerHeight * 0.24))));
+      if (open === "0") setBottomOpen(false);
+    } catch {
+      /* defaults */
+    }
+  }, []);
+  useEffect(() => {
+    try {
+      localStorage.setItem("devxtrades:bottom-h", String(panelH));
+      localStorage.setItem("devxtrades:bottom-open", bottomOpen ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [panelH, bottomOpen]);
   const [rightOpen, setRightOpen] = useState(true);
   const [hoveredTime, setHoveredTime] = useState<number | null>(null);
   const [mobilePane, setMobilePane] = useState<null | "watchlist" | "alerts" | "paper" | "data">(null);
@@ -90,6 +112,27 @@ export function Workspace() {
 
           {/* Bottom panel (desktop) */}
           <div className="hidden shrink-0 border-t border-[var(--border)] bg-[var(--panel)] md:block">
+            {bottomOpen ? (
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize bottom panel"
+                title="Drag to resize"
+                className="h-1.5 cursor-row-resize hover:bg-[var(--accent)]/40"
+                onPointerDown={(e) => {
+                  (e.target as HTMLElement).setPointerCapture(e.pointerId);
+                  dragRef.current = { startY: e.clientY, startH: panelH };
+                }}
+                onPointerMove={(e) => {
+                  if (!dragRef.current) return;
+                  const next = dragRef.current.startH + (dragRef.current.startY - e.clientY);
+                  setPanelH(Math.round(Math.min(window.innerHeight * 0.7, Math.max(110, next))));
+                }}
+                onPointerUp={() => {
+                  dragRef.current = null;
+                }}
+              />
+            ) : null}
             <div className="flex items-center gap-1 border-b border-[var(--border)] px-1">
               {BOTTOM_TABS.map((t) => (
                 <button
@@ -123,7 +166,7 @@ export function Workspace() {
               </div>
             </div>
             {bottomOpen ? (
-              <div className="h-[236px] overflow-auto p-2">
+              <div className="overflow-auto p-2" style={{ height: panelH }}>
                 {bottomTab === "alerts" ? (
                   <AlertsPanel defaultInstrumentId={active.instrumentId} defaultTimeframe={active.timeframe} />
                 ) : bottomTab === "paper" ? (

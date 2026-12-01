@@ -1,7 +1,22 @@
 import type { Candle } from "@/lib/market/types";
 import { sessionSegments, FOREX_SESSIONS, pipSizeFor } from "@/lib/market/sessions";
 import { applyChartType } from "./converters";
-import { distToSegment, pointInRect, styleForLine } from "./drawings";
+import {
+  ABCD_LABELS,
+  distToSegment,
+  ELLIOTT_CORRECTION_LABELS,
+  ELLIOTT_IMPULSE_LABELS,
+  FIB_EXTENSION_RATIOS,
+  FIB_TIME_SEQUENCE,
+  GANN_FAN_RATIOS,
+  HS_LABELS,
+  linearRegression,
+  pointInRect,
+  pointsNeeded,
+  positionStats,
+  styleForLine,
+  VARIABLE_POINTS,
+} from "./drawings";
 import type {
   ChartMeta,
   ChartOptions,
@@ -576,7 +591,28 @@ export class ChartEngine {
 
   private snapPoint(point: { time: number; price: number }): ChartPoint {
     const index = Math.round(this.indexForTime(point.time));
-    return { time: this.timeForIndex(index), price: point.price };
+    const time = this.timeForIndex(index);
+    if (this.options.magnet) {
+      const bar = this.bars[index];
+      if (bar) {
+        const py = this.yForPrice(point.price);
+        let best = point.price;
+        let bestDist = Infinity;
+        for (const v of [bar.o, bar.h, bar.l, bar.c]) {
+          const d = Math.abs(this.yForPrice(v) - py);
+          if (d < bestDist) {
+            bestDist = d;
+            best = v;
+          }
+        }
+        if (bestDist <= 28) return { time, price: best };
+      }
+    }
+    return { time, price: point.price };
+  }
+
+  private isDragTool(t: string | null): boolean {
+    return t === "brush" || t === "highlighter";
   }
 
   // ── Rendering ─────────────────────────────────────────────────────────────
@@ -1396,43 +1432,443 @@ export class ChartEngine {
         break;
       }
       case "fibRetracement":
-      case "fibFan":
-      case "fibExtension": {
-        const anchors = d.type === "fibExtension" && pts.length >= 3 ? pts : pts.slice(0, 2);
-        if (anchors.length < 2) break;
-        const ratios = d.fibRatios ?? [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-        const a = anchors[0];
-        const b = anchors[1];
+      case "fibExtensionLevels": {
+        if (pts.length < 2) break;
+        const ratios = d.fibRatios ?? (d.type === "fibExtensionLevels" ? FIB_EXTENSION_RATIOS : [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]);
+        const [a, b] = pts;
         const x1 = Math.min(a.x, b.x);
-        const x2 = plotW;
-        ctx.setLineDash([2, 3]);
         for (const ratio of ratios) {
-          const y = a.y + (b.y - a.y) * ratio;
           const price = d.points[0].price + (d.points[1].price - d.points[0].price) * ratio;
+          this.fibLevel(x1, plotW, this.yForPrice(price), ratio, price, style.color);
+        }
+        this.backbone([a, b]);
+        break;
+      }
+      case "fibExtension": {
+        // Trend-based: levels = C + (B − A) × ratio, drawn from C to the right.
+        if (pts.length < 3) break;
+        const ratios = d.fibRatios ?? [0, 0.618, 1, 1.272, 1.618, 2, 2.618];
+        const [pa, pb, pc] = d.points;
+        for (const ratio of ratios) {
+          const price = pc.price + (pb.price - pa.price) * ratio;
+          this.fibLevel(pts[2].x, plotW, this.yForPrice(price), ratio, price, style.color);
+        }
+        this.backbone(pts);
+        break;
+      }
+      case "fibFan": {
+        if (pts.length < 2) break;
+        const [a, b] = pts;
+        const ratios = d.fibRatios ?? [0.236, 0.382, 0.5, 0.618, 0.786, 1];
+        ctx.font = "10px ui-monospace, monospace";
+        for (const r of ratios) {
+          const ty = b.y + (a.y - b.y) * (1 - r);
+          const end = this.extendRay(a, { x: b.x, y: ty }, plotW);
+          ctx.globalAlpha = r === 1 ? 1 : 0.8;
           ctx.beginPath();
-          ctx.moveTo(x1, y);
-          ctx.lineTo(x2, y);
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(end.x, end.y);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = style.color;
+          ctx.fillText(r.toString(), b.x + 4, ty);
+        }
+        this.backbone([a, b]);
+        break;
+      }
+      case "fibArcs": {
+        if (pts.length < 2) break;
+        const [a, b] = pts;
+        const radius = Math.hypot(b.x - a.x, b.y - a.y);
+        const upward = b.y > a.y;
+        ctx.font = "10px ui-monospace, monospace";
+        for (const r of d.fibRatios ?? [0.382, 0.5, 0.618, 1]) {
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, Math.max(1, radius * r), upward ? Math.PI : 0, upward ? Math.PI * 2 : Math.PI);
+          ctx.stroke();
+          ctx.fillStyle = style.color;
+          ctx.fillText(r.toString(), b.x + 3, b.y + (upward ? -1 : 1) * radius * r - (upward ? 6 : -10));
+        }
+        this.backbone([a, b]);
+        break;
+      }
+      case "fibTimeZones": {
+        if (pts.length < 2) break;
+        const i0 = this.indexForTime(d.points[0].time);
+        const unit = this.indexForTime(d.points[1].time) - i0;
+        if (Math.abs(unit) < 0.5) break;
+        ctx.font = "10px ui-monospace, monospace";
+        for (const n of FIB_TIME_SEQUENCE) {
+          const x = this.xForIndex(i0 + n * unit);
+          if (x < -2 || x > plotW + 2) continue;
+          ctx.beginPath();
+          ctx.moveTo(x, this.mainPane().top);
+          ctx.lineTo(x, this.mainPane().top + this.mainPane().height);
+          ctx.stroke();
+          ctx.fillStyle = style.color;
+          ctx.fillText(String(n), x + 3, this.mainPane().top + 12);
+        }
+        break;
+      }
+      case "fibChannel": {
+        if (pts.length < 3) break;
+        const [a, b, c] = pts;
+        const w = c.y - (a.y + ((b.y - a.y) * (c.x - a.x)) / ((b.x - a.x) || 1));
+        ctx.font = "10px ui-monospace, monospace";
+        for (const r of d.fibRatios ?? [0, 0.382, 0.618, 1, 1.618]) {
+          const s0 = { x: a.x, y: a.y + w * r };
+          const s1 = { x: b.x, y: b.y + w * r };
+          const end = this.extendRay(s0, s1, plotW);
+          ctx.beginPath();
+          ctx.moveTo(s0.x, s0.y);
+          ctx.lineTo(end.x, end.y);
+          ctx.stroke();
+          ctx.fillStyle = style.color;
+          ctx.fillText(r.toString(), s0.x - 30, s0.y);
+        }
+        break;
+      }
+      case "hsegment": {
+        if (pts.length < 2) break;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        ctx.lineTo(pts[1].x, pts[0].y);
+        ctx.stroke();
+        this.tagRight(this.formatPrice(d.points[0].price), pts[0].y, style.color);
+        break;
+      }
+      case "vsegment": {
+        if (pts.length < 2) break;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        ctx.lineTo(pts[0].x, pts[1].y);
+        ctx.stroke();
+        break;
+      }
+      case "circle": {
+        if (pts.length < 2) break;
+        const r = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        ctx.beginPath();
+        ctx.arc(pts[0].x, pts[0].y, Math.max(1, r), 0, Math.PI * 2);
+        ctx.fillStyle = hexWithAlpha(style.color, style.fillOpacity);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case "polygon":
+      case "polyline":
+      case "path": {
+        if (pts.length < 2) break;
+        ctx.beginPath();
+        pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        if (d.type === "polygon") {
+          ctx.closePath();
+          ctx.fillStyle = hexWithAlpha(style.color, style.fillOpacity);
+          ctx.fill();
+        }
+        ctx.stroke();
+        if (d.type === "path") this.arrowHead(pts[pts.length - 2], pts[pts.length - 1], style);
+        break;
+      }
+      case "arc": {
+        if (pts.length < 3) break;
+        const [a, m, b] = pts;
+        const cp = { x: 2 * m.x - (a.x + b.x) / 2, y: 2 * m.y - (a.y + b.y) / 2 };
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.quadraticCurveTo(cp.x, cp.y, b.x, b.y);
+        ctx.stroke();
+        break;
+      }
+      case "priceChannel": {
+        if (pts.length < 2) break;
+        const range = this.barRange(d.points[0].time, d.points[1].time);
+        if (!range) break;
+        let hi = -Infinity;
+        let lo = Infinity;
+        for (let i = range.from; i <= range.to; i++) {
+          hi = Math.max(hi, this.bars[i].h);
+          lo = Math.min(lo, this.bars[i].l);
+        }
+        const x0 = this.xForIndex(range.from);
+        const x1 = this.xForIndex(range.to);
+        const yh = this.yForPrice(hi);
+        const yl = this.yForPrice(lo);
+        ctx.fillStyle = hexWithAlpha(style.color, style.fillOpacity * 0.6);
+        ctx.fillRect(x0, yh, x1 - x0, yl - yh);
+        ctx.beginPath();
+        ctx.moveTo(x0, yh);
+        ctx.lineTo(x1, yh);
+        ctx.moveTo(x0, yl);
+        ctx.lineTo(x1, yl);
+        ctx.stroke();
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x0, (yh + yl) / 2);
+        ctx.lineTo(x1, (yh + yl) / 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = style.color;
+        ctx.font = "10px ui-monospace, monospace";
+        ctx.fillText(`H ${this.formatPrice(hi)}`, x1 + 4, yh);
+        ctx.fillText(`L ${this.formatPrice(lo)}`, x1 + 4, yl);
+        break;
+      }
+      case "regression": {
+        if (pts.length < 2) break;
+        const range = this.barRange(d.points[0].time, d.points[1].time);
+        if (!range || range.to - range.from < 2) break;
+        const closes = this.bars.slice(range.from, range.to + 1).map((b) => b.c);
+        const fit = linearRegression(closes);
+        if (!fit) break;
+        const n = closes.length - 1;
+        const x0 = this.xForIndex(range.from);
+        const x1 = this.xForIndex(range.to);
+        for (const k of [-2, 0, 2]) {
+          const y0 = this.yForPrice(fit.intercept + k * fit.sigma);
+          const y1 = this.yForPrice(fit.intercept + fit.slope * n + k * fit.sigma);
+          ctx.setLineDash(k === 0 ? [] : [4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.fillStyle = style.color;
+        ctx.font = "10px ui-monospace, monospace";
+        ctx.fillText(`σ ${this.formatPrice(fit.sigma)}`, x1 + 4, this.yForPrice(fit.intercept + fit.slope * n));
+        break;
+      }
+      case "pitchfork": {
+        if (pts.length < 3) break;
+        const [a, b, c] = pts;
+        const m = { x: (b.x + c.x) / 2, y: (b.y + c.y) / 2 };
+        const dir = { x: m.x - a.x, y: m.y - a.y };
+        const along = (p: { x: number; y: number }) => this.extendRay(p, { x: p.x + dir.x, y: p.y + dir.y }, plotW);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        const em = along(m);
+        ctx.lineTo(em.x, em.y);
+        const eb = along(b);
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(eb.x, eb.y);
+        const ec = along(c);
+        ctx.moveTo(c.x, c.y);
+        ctx.lineTo(ec.x, ec.y);
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(c.x, c.y);
+        ctx.stroke();
+        ctx.fillStyle = hexWithAlpha(style.color, style.fillOpacity * 0.6);
+        ctx.beginPath();
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(eb.x, eb.y);
+        ctx.lineTo(ec.x, ec.y);
+        ctx.lineTo(c.x, c.y);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case "gannFan": {
+        if (pts.length < 2) break;
+        const [a, b] = pts;
+        const dx = b.x - a.x || 1;
+        const dy = b.y - a.y;
+        ctx.font = "10px ui-monospace, monospace";
+        for (const [ratio, label] of GANN_FAN_RATIOS) {
+          const end = this.extendRay(a, { x: a.x + dx, y: a.y + dy * ratio }, plotW);
+          ctx.globalAlpha = ratio === 1 ? 1 : 0.75;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(end.x, end.y);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = style.color;
+          ctx.fillText(label, a.x + dx + 3, a.y + dy * ratio);
+        }
+        break;
+      }
+      case "gannBox":
+      case "gannSquare": {
+        if (pts.length < 2) break;
+        const x = Math.min(pts[0].x, pts[1].x);
+        const y = Math.min(pts[0].y, pts[1].y);
+        const w = Math.abs(pts[1].x - pts[0].x);
+        const h = Math.abs(pts[1].y - pts[0].y);
+        ctx.fillStyle = hexWithAlpha(style.color, style.fillOpacity * 0.5);
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeRect(x, y, w, h);
+        const fracs = d.type === "gannBox" ? [0.25, 0.382, 0.5, 0.618, 0.75] : [1, 2, 3, 4, 5, 6, 7].map((k) => k / 8);
+        ctx.globalAlpha = 0.55;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        for (const fr of fracs) {
+          ctx.moveTo(x + w * fr, y);
+          ctx.lineTo(x + w * fr, y + h);
+          ctx.moveTo(x, y + h * fr);
+          ctx.lineTo(x + w, y + h * fr);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        if (d.type === "gannSquare") {
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + w, y + h);
+          ctx.moveTo(x, y + h);
+          ctx.lineTo(x + w, y);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = style.color;
+          ctx.font = "9px ui-monospace, monospace";
+          for (const fr of fracs) ctx.fillText(String(fr), x + w * fr + 2, y - 6);
+        }
+        break;
+      }
+      case "elliottImpulse":
+      case "elliottCorrection":
+      case "abcd":
+      case "headShoulders": {
+        if (pts.length < 2) break;
+        ctx.beginPath();
+        pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        ctx.stroke();
+        const labels =
+          d.type === "elliottImpulse"
+            ? ELLIOTT_IMPULSE_LABELS
+            : d.type === "elliottCorrection"
+              ? ELLIOTT_CORRECTION_LABELS
+              : d.type === "abcd"
+                ? ABCD_LABELS
+                : HS_LABELS;
+        pts.forEach((p, i) => {
+          const label = labels[i];
+          if (!label) return;
+          const above = i > 0 ? p.y <= pts[i - 1].y : pts[1] ? p.y <= pts[1].y : true;
+          this.badge(label, p.x, p.y + (above ? -14 : 14), style.color);
+        });
+        if (d.type === "abcd" && d.points.length >= 4) {
+          const [A, B, C, D] = d.points;
+          const ab = Math.abs(B.price - A.price);
+          const bc = Math.abs(C.price - B.price);
+          const cd = Math.abs(D.price - C.price);
+          ctx.fillStyle = this.theme.textMuted;
+          ctx.font = "10px ui-monospace, monospace";
+          if (ab > 0) ctx.fillText((bc / ab).toFixed(3), (pts[1].x + pts[2].x) / 2 + 4, (pts[1].y + pts[2].y) / 2);
+          if (bc > 0) ctx.fillText((cd / bc).toFixed(3), (pts[2].x + pts[3].x) / 2 + 4, (pts[2].y + pts[3].y) / 2);
+        }
+        if (d.type === "headShoulders" && pts.length >= 5) {
+          const n1 = pts[2];
+          const n2 = pts[4];
+          const end = this.extendRay(n1, n2, plotW);
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(n1.x, n1.y);
+          ctx.lineTo(end.x, end.y);
           ctx.stroke();
           ctx.setLineDash([]);
           ctx.fillStyle = style.color;
-          ctx.font = "10px ui-monospace, monospace";
-          ctx.fillText(`${(ratio * 100).toFixed(1)}%  ${this.formatPrice(price)}`, x1 + 4, y - 7);
-          ctx.setLineDash([2, 3]);
+          ctx.font = "10px ui-sans-serif, system-ui";
+          ctx.fillText("neckline", n2.x + 6, n2.y + 12);
         }
+        break;
+      }
+      case "highlighter": {
+        if (pts.length < 2) break;
+        ctx.globalAlpha = Math.min(0.6, Math.max(0.15, style.fillOpacity));
+        ctx.lineWidth = Math.max(6, style.lineWidth);
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
         ctx.setLineDash([]);
-        // trend backbones
-        ctx.globalAlpha = 0.5;
         ctx.beginPath();
-        anchors.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
         ctx.stroke();
         ctx.globalAlpha = 1;
-        if (d.points.length >= 3 && d.type === "fibExtension") {
-          const p3 = pts[2];
-          ctx.beginPath();
-          ctx.moveTo(anchors[1].x, anchors[1].y);
-          ctx.lineTo(p3.x, p3.y);
-          ctx.stroke();
+        break;
+      }
+      case "note": {
+        ctx.setLineDash([]);
+        ctx.fillStyle = style.color;
+        ctx.beginPath();
+        ctx.arc(p0.x, p0.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+        this.textBox(d.text || "Note", p0.x + 8, p0.y - 22, style);
+        break;
+      }
+      case "callout": {
+        if (pts.length < 2) break;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(pts[1].x, pts[1].y);
+        ctx.stroke();
+        ctx.fillStyle = style.color;
+        ctx.beginPath();
+        ctx.arc(p0.x, p0.y, 3, 0, Math.PI * 2);
+        ctx.fill();
+        this.textBox(d.text || "Callout", pts[1].x, pts[1].y - 10, style);
+        break;
+      }
+      case "priceRange":
+      case "dateRange": {
+        if (pts.length < 2) break;
+        const [a, b] = pts;
+        const x = Math.min(a.x, b.x);
+        const y = Math.min(a.y, b.y);
+        const w = Math.abs(b.x - a.x);
+        const h = Math.abs(b.y - a.y);
+        ctx.fillStyle = hexWithAlpha(style.color, style.fillOpacity);
+        ctx.fillRect(x, y, w, h);
+        ctx.setLineDash([]);
+        ctx.font = "11px ui-monospace, monospace";
+        if (d.type === "priceRange") {
+          const diff = d.points[1].price - d.points[0].price;
+          const pct = d.points[0].price ? (diff / d.points[0].price) * 100 : 0;
+          const pip = this.options.risk.pipSize;
+          this.arrowLine({ x: x + w / 2, y: a.y }, { x: x + w / 2, y: b.y }, style);
+          ctx.fillStyle = diff >= 0 ? this.theme.up : this.theme.down;
+          const label = `${diff >= 0 ? "+" : ""}${this.formatPrice(diff)} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)${pip ? ` ${(diff / pip).toFixed(1)} pips` : ""}`;
+          ctx.fillText(label, x + w / 2 - ctx.measureText(label).width / 2, Math.max(a.y, b.y) + 14);
+        } else {
+          const bars = Math.round(this.indexForTime(d.points[1].time) - this.indexForTime(d.points[0].time));
+          const ms = d.points[1].time - d.points[0].time;
+          this.arrowLine({ x: a.x, y: y + h / 2 }, { x: b.x, y: y + h / 2 }, style);
+          ctx.fillStyle = style.color;
+          const label = `${bars} bars · ${formatDuration(ms)}`;
+          ctx.fillText(label, x + w / 2 - ctx.measureText(label).width / 2, y + h + 14);
         }
+        break;
+      }
+      case "barsPattern": {
+        if (pts.length < 3) break;
+        const range = this.barRange(d.points[0].time, d.points[1].time);
+        if (!range) break;
+        const shift = Math.round(this.indexForTime(d.points[2].time)) - range.from;
+        const priceShift = d.points[2].price - this.bars[range.from].o;
+        const bw = Math.max(1, this.view.barWidth * 0.6);
+        ctx.globalAlpha = 0.6;
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
+        for (let i = range.from; i <= range.to; i++) {
+          const bar = this.bars[i];
+          const xc = this.xForIndex(i + shift);
+          if (xc < -bw || xc > plotW + bw) continue;
+          const yo = this.yForPrice(bar.o + priceShift);
+          const yc = this.yForPrice(bar.c + priceShift);
+          ctx.beginPath();
+          ctx.moveTo(xc, this.yForPrice(bar.h + priceShift));
+          ctx.lineTo(xc, this.yForPrice(bar.l + priceShift));
+          ctx.stroke();
+          ctx.strokeRect(xc - bw / 2, Math.min(yo, yc), bw, Math.max(1, Math.abs(yc - yo)));
+        }
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.strokeRect(
+          Math.min(pts[0].x, pts[1].x),
+          this.mainPane().top + 2,
+          Math.abs(pts[1].x - pts[0].x),
+          this.mainPane().height - 4,
+        );
+        ctx.setLineDash([]);
         break;
       }
       case "longPosition":
@@ -1472,17 +1908,43 @@ export class ChartEngine {
         ctx.stroke();
         ctx.setLineDash([]);
 
-        const risk = Math.abs(entryPrice - stopPrice);
-        const reward = Math.abs(targetPrice - entryPrice);
-        const rr = risk > 0 ? reward / risk : 0;
-        const riskAmount = (this.options.risk.accountBalance * this.options.risk.riskPercent) / 100;
-        const qty = risk > 0 ? riskAmount / risk : 0;
-        ctx.fillStyle = style.textColor;
+        const r = this.options.risk;
+        const st = positionStats({
+          entry: entryPrice,
+          stop: stopPrice,
+          target: targetPrice,
+          accountBalance: r.accountBalance,
+          riskPercent: r.riskPercent,
+          contractSize: r.contractSize,
+          pipSize: r.pipSize,
+        });
+        const ccy = r.quoteCurrency ?? r.accountCurrency;
+        const wrongSide = isLong ? stopPrice >= entryPrice || targetPrice <= entryPrice : stopPrice <= entryPrice || targetPrice >= entryPrice;
         ctx.font = "10px ui-monospace, monospace";
-        ctx.fillText(`${isLong ? "LONG" : "SHORT"}  entry ${this.formatPrice(entryPrice)}`, right + 6, entry.y);
-        ctx.fillText(`risk ${this.formatPrice(risk)}  R:R ${rr.toFixed(2)}`, right + 6, entry.y + 13);
-        const unit = this.meta.instrumentId?.startsWith("forex:") ? "lots" : this.meta.instrumentId?.startsWith("crypto") ? "units" : "units";
-        ctx.fillText(`size ≈ ${qty.toFixed(4)} ${unit}`, right + 6, entry.y + 26);
+        ctx.fillStyle = this.theme.down;
+        ctx.fillText(
+          `SL ${this.formatPrice(stopPrice)}${st.stopPips !== null ? ` (${st.stopPips.toFixed(1)} pips)` : ""}  −${st.loss.toFixed(2)} ${ccy}`,
+          right + 6,
+          stop.y,
+        );
+        ctx.fillStyle = this.theme.up;
+        ctx.fillText(
+          `TP ${this.formatPrice(targetPrice)}${st.targetPips !== null ? ` (${st.targetPips.toFixed(1)} pips)` : ""}  +${st.profit.toFixed(2)} ${ccy}`,
+          right + 6,
+          target.y,
+        );
+        ctx.fillStyle = style.textColor;
+        ctx.fillText(`${isLong ? "LONG" : "SHORT"} ${this.formatPrice(entryPrice)}  R:R ${st.rr.toFixed(2)}`, right + 6, entry.y - 7);
+        const size = st.lots !== null ? `${st.lots.toFixed(2)} lots (${Math.round(st.units).toLocaleString()} units)` : `${st.units.toFixed(4)} units`;
+        ctx.fillText(`risk ${r.riskPercent}% = ${st.riskAmount.toFixed(2)}  size ${size}`, right + 6, entry.y + 7);
+        if (wrongSide) {
+          ctx.fillStyle = this.theme.down;
+          ctx.fillText("check: stop/target on the wrong side of entry", right + 6, entry.y + 21);
+        }
+        if (ccy !== r.accountCurrency) {
+          ctx.fillStyle = this.theme.textMuted;
+          ctx.fillText(`P/L in ${ccy} (quote currency)`, right + 6, entry.y + (wrongSide ? 35 : 21));
+        }
         break;
       }
       default:
@@ -1590,6 +2052,7 @@ export class ChartEngine {
         case "triangle":
         case "fibRetracement":
         case "fibExtension":
+        case "fibExtensionLevels":
         case "fibFan":
         case "brush": {
           for (let p = 1; p < pts.length; p++) {
@@ -1614,10 +2077,167 @@ export class ChartEngine {
           if (Math.abs(x - p0.x) < 60 && Math.abs(y - p0.y) < 12) return { drawing: d, pointIndex: null };
           break;
         default:
+          if (this.hitGeneric(d, pts, x, y)) return { drawing: d, pointIndex: null };
           break;
       }
     }
     return null;
+  }
+
+  private hitGeneric(d: Drawing, pts: Array<{ x: number; y: number }>, x: number, y: number): boolean {
+    const near = (poly: Array<{ x: number; y: number }>, closed = false) => {
+      for (let i = 1; i < poly.length; i++) if (distToSegment(x, y, poly[i - 1].x, poly[i - 1].y, poly[i].x, poly[i].y) <= 6) return true;
+      if (closed && poly.length > 2) {
+        const a = poly[poly.length - 1];
+        if (distToSegment(x, y, a.x, a.y, poly[0].x, poly[0].y) <= 6) return true;
+      }
+      return false;
+    };
+    const bbox = (pad = 4) => {
+      const xs = pts.map((p) => p.x);
+      const ys = pts.map((p) => p.y);
+      return pointInRect(x, y, Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), pad);
+    };
+    switch (d.type) {
+      case "hsegment":
+        return pts.length >= 2 && distToSegment(x, y, pts[0].x, pts[0].y, pts[1].x, pts[0].y) <= 6;
+      case "vsegment":
+        return pts.length >= 2 && distToSegment(x, y, pts[0].x, pts[0].y, pts[0].x, pts[1].y) <= 6;
+      case "circle": {
+        if (pts.length < 2) return false;
+        const r = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        return Math.hypot(x - pts[0].x, y - pts[0].y) <= r + 5;
+      }
+      case "polygon":
+        return near(pts, true) || bbox(0);
+      case "polyline":
+      case "path":
+      case "arc":
+      case "elliottImpulse":
+      case "elliottCorrection":
+      case "abcd":
+      case "headShoulders":
+      case "highlighter":
+      case "pitchfork":
+      case "fibChannel":
+      case "gannFan":
+      case "fibArcs":
+        return near(pts);
+      case "note":
+        return pointInRect(x, y, pts[0].x - 6, pts[0].y - 30, pts[0].x + 140, pts[0].y + 6, 2);
+      case "callout":
+        return near(pts) || (pts[1] ? pointInRect(x, y, pts[1].x, pts[1].y - 20, pts[1].x + 140, pts[1].y, 2) : false);
+      case "fibTimeZones":
+        return pts.length >= 2 && Math.abs(x - pts[0].x) <= 6;
+      default:
+        return pts.length >= 2 && bbox();
+    }
+  }
+
+  // ── Drawing helpers ───────────────────────────────────────────────────────
+  /** Extend the ray a→b until it reaches the right edge of the plot. */
+  private extendRay(a: { x: number; y: number }, b: { x: number; y: number }, plotW: number): { x: number; y: number } {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    if (dx <= 0.0001) return { x: b.x + dx * 3, y: b.y + dy * 3 };
+    const t = (plotW - a.x) / dx;
+    return { x: a.x + dx * t, y: a.y + dy * t };
+  }
+
+  private barRange(t0: number, t1: number): { from: number; to: number } | null {
+    if (!this.bars.length) return null;
+    const a = Math.round(this.indexForTime(Math.min(t0, t1)));
+    const b = Math.round(this.indexForTime(Math.max(t0, t1)));
+    const from = Math.max(0, a);
+    const to = Math.min(this.bars.length - 1, b);
+    return to >= from ? { from, to } : null;
+  }
+
+  private fibLevel(x1: number, x2: number, y: number, ratio: number, price: number, color: string): void {
+    const ctx = this.ctx;
+    ctx.setLineDash([2, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x1, y);
+    ctx.lineTo(x2, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = color;
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.fillText(`${(ratio * 100).toFixed(1)}%  ${this.formatPrice(price)}`, x1 + 4, y - 7);
+  }
+
+  private backbone(points: Array<{ x: number; y: number }>): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private arrowHead(a: { x: number; y: number }, b: { x: number; y: number }, style: Drawing["style"]): void {
+    const ctx = this.ctx;
+    const angle = Math.atan2(b.y - a.y, b.x - a.x);
+    const size = 8 + style.lineWidth * 2;
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.y);
+    ctx.lineTo(b.x - size * Math.cos(angle - Math.PI / 7), b.y - size * Math.sin(angle - Math.PI / 7));
+    ctx.lineTo(b.x - size * Math.cos(angle + Math.PI / 7), b.y - size * Math.sin(angle + Math.PI / 7));
+    ctx.closePath();
+    ctx.fillStyle = style.color;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private arrowLine(a: { x: number; y: number }, b: { x: number; y: number }, style: Drawing["style"]): void {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    this.arrowHead(a, b, style);
+  }
+
+  private badge(label: string, x: number, y: number, color: string): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.font = "bold 10px ui-sans-serif, system-ui";
+    const w = Math.max(16, ctx.measureText(label).width + 8);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.roundRect?.(x - w / 2, y - 8, w, 16, 8);
+    if (!ctx.roundRect) ctx.rect(x - w / 2, y - 8, w, 16);
+    ctx.fill();
+    ctx.fillStyle = "#0b1220";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x, y + 0.5);
+    ctx.restore();
+  }
+
+  private textBox(text: string, x: number, y: number, style: Drawing["style"]): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.font = `${style.fontSize}px ui-sans-serif, system-ui`;
+    const w = ctx.measureText(text).width + 12;
+    const h = style.fontSize + 10;
+    ctx.fillStyle = this.theme.background;
+    ctx.globalAlpha = 0.92;
+    ctx.fillRect(x, y - h / 2, w, h);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = style.color;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, y - h / 2, w, h);
+    ctx.fillStyle = style.textColor;
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, x + 6, y);
+    ctx.restore();
   }
 
   // ── Interaction ───────────────────────────────────────────────────────────
@@ -1642,20 +2262,27 @@ export class ChartEngine {
 
     if (this.tool !== "cursor" && this.tool !== "crosshair") {
       this.autoFollow = false;
-      if (this.tool === "brush") {
+      if (this.isDragTool(this.tool)) {
         this.isBrushing = true;
-        this.draftType = "brush";
-        this.draft = [this.snapPoint({ time, price })];
+        this.draftType = this.tool;
+        this.draft = [{ time, price }];
         this.callbacks.onDraftChange?.(true);
         return;
       }
       const point = this.snapPoint({ time, price });
+      const needed = pointsNeeded(this.tool);
+      // Polygon closes when clicking back on its first vertex.
+      if (needed === VARIABLE_POINTS && this.tool === "polygon" && this.draft.length >= 3) {
+        const first = this.drawingCoords([this.draft[0]])[0];
+        if (Math.hypot(first.x - x, first.y - y) <= 8) {
+          this.commitDraft();
+          return;
+        }
+      }
       this.draft.push(point);
       this.draftType = this.tool;
-      const def = { horizontal: 1, vertical: 1, text: 1, priceLabel: 1, trendline: 2, ray: 2, extended: 2, hray: 2, arrow: 2, rectangle: 2, ellipse: 2, measure: 2, fibRetracement: 2, fibFan: 2, triangle: 3, channel: 3, fibExtension: 3, longPosition: 3, shortPosition: 3 } as Record<string, number>;
-      const needed = def[this.tool] ?? 2;
       this.callbacks.onDraftChange?.(true);
-      if (this.draft.length >= needed) this.commitDraft();
+      if (needed !== VARIABLE_POINTS && this.draft.length >= needed) this.commitDraft();
       return;
     }
 
@@ -1708,7 +2335,10 @@ export class ChartEngine {
         const newPoints = original.points.map((p) => ({ ...p }));
         if (this.dragging.mode === "point" && this.dragging.pointIndex !== undefined) {
           const idx = this.dragging.pointIndex;
-          newPoints[idx] = { time: this.timeForIndex(Math.round(this.indexForTime(original.points[idx].time) + dxBars)), price: this.priceForY(y) };
+          newPoints[idx] = this.snapPoint({
+            time: this.timeForIndex(Math.round(this.indexForTime(original.points[idx].time) + dxBars)),
+            price: this.priceForY(y),
+          });
         } else {
           const dPrice = this.priceForY(y) - this.priceForY(this.dragging.startY);
           const dTime = dxBars * this.stepMs();
@@ -1730,8 +2360,10 @@ export class ChartEngine {
       return;
     }
 
-    if (this.isBrushing && this.draftType === "brush") {
-      this.draft.push(this.snapPoint({ time, price }));
+    if (this.isBrushing && this.isDragTool(this.draftType)) {
+      const last = this.draft[this.draft.length - 1];
+      const lp = last ? this.drawingCoords([last])[0] : null;
+      if (!lp || Math.hypot(lp.x - x, lp.y - y) >= 2) this.draft.push({ time: this.timeForIndex(this.indexForX(x)), price });
       this.requestRender();
       return;
     }
@@ -1766,7 +2398,7 @@ export class ChartEngine {
   private handlePointerUp(e: PointerEvent): void {
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinchStart = null;
-    if (this.isBrushing && this.draftType === "brush") {
+    if (this.isBrushing && this.isDragTool(this.draftType)) {
       this.isBrushing = false;
       if (this.draft.length >= 2) this.commitDraft();
       else this.cancelDraft();
@@ -1776,7 +2408,21 @@ export class ChartEngine {
   }
 
   private handleDoubleClick(): void {
-    if (this.draftType === "brush" && this.draft.length >= 2) this.commitDraft();
+    if (this.draftType && pointsNeeded(this.draftType) === VARIABLE_POINTS) this.finishVariableDraft();
+  }
+
+  /** Commits an open-ended draft (polygon / polyline / path) after removing double-click duplicates. */
+  private finishVariableDraft(): void {
+    const pts = this.draft.filter((p, i, arr) => {
+      if (i === 0) return true;
+      const a = this.drawingCoords([arr[i - 1]])[0];
+      const b = this.drawingCoords([p])[0];
+      return Math.hypot(a.x - b.x, a.y - b.y) > 3;
+    });
+    const min = this.draftType === "polygon" ? 3 : 2;
+    if (pts.length < min) return;
+    this.draft = pts;
+    this.commitDraft();
   }
 
   private handleWheel(e: WheelEvent): void {
@@ -1797,6 +2443,11 @@ export class ChartEngine {
   }
 
   private handleKey(e: KeyboardEvent): void {
+    if (e.key === "Enter" && this.draftType && pointsNeeded(this.draftType) === VARIABLE_POINTS) {
+      e.preventDefault();
+      this.finishVariableDraft();
+      return;
+    }
     if (e.key === "Escape") {
       this.cancelDraft();
       this.setTool("cursor");
@@ -1811,34 +2462,68 @@ export class ChartEngine {
   private commitDraft(): void {
     if (!this.draftType) return;
     const type = this.draftType as Drawing["type"];
+    const color: Partial<Record<string, string>> = {
+      longPosition: this.theme.up,
+      shortPosition: this.theme.down,
+      highlighter: "#facc15",
+      gannFan: "#a78bfa",
+      gannBox: "#a78bfa",
+      gannSquare: "#a78bfa",
+      elliottImpulse: "#f59e0b",
+      elliottCorrection: "#f59e0b",
+      abcd: "#22c55e",
+      headShoulders: "#ef4444",
+      regression: "#38bdf8",
+      barsPattern: "#94a3b8",
+    };
     const style: Drawing["style"] = {
-      color: type === "longPosition" ? this.theme.up : type === "shortPosition" ? this.theme.down : "#38bdf8",
-      lineWidth: 1.5,
+      color: color[type] ?? "#38bdf8",
+      lineWidth: type === "highlighter" ? 14 : 1.5,
       lineStyle: "solid",
-      fillOpacity: 0.12,
+      fillOpacity: type === "highlighter" ? 0.35 : 0.12,
       textColor: this.theme.text,
       fontSize: 12,
     };
+    const fibDefaults: Partial<Record<string, number[]>> = {
+      fibRetracement: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1],
+      fibExtensionLevels: FIB_EXTENSION_RATIOS,
+      fibExtension: [0, 0.618, 1, 1.272, 1.618, 2, 2.618],
+      fibFan: [0.236, 0.382, 0.5, 0.618, 0.786, 1],
+      fibArcs: [0.382, 0.5, 0.618, 1],
+      fibChannel: [0, 0.382, 0.618, 1, 1.618],
+    };
+    const texts: Partial<Record<string, string>> = { text: "Text", note: "Note", callout: "Callout" };
     const drawing: Drawing = {
       id: `d_${Math.random().toString(36).slice(2, 9)}`,
       type,
       points: this.draft.slice(),
       style,
       createdAt: Date.now(),
-      text: type === "text" ? "Text" : undefined,
-      fibRatios: type.startsWith("fib") ? [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1] : undefined,
+      text: texts[type],
+      fibRatios: fibDefaults[type],
     };
     const next = [...this.drawings, drawing];
     this.drawings = next;
     this.selectedId = drawing.id;
     this.callbacks.onDrawingsChange?.(next);
     this.callbacks.onSelectionChange?.(drawing.id);
-    if (type === "text") this.callbacks.onRequestText?.(drawing);
+    if (type === "text" || type === "note" || type === "callout") this.callbacks.onRequestText?.(drawing);
     this.draft = [];
     this.draftType = null;
     this.callbacks.onDraftChange?.(false);
     this.requestRender();
   }
+}
+
+function formatDuration(ms: number): string {
+  const abs = Math.abs(ms);
+  const sign = ms < 0 ? "−" : "";
+  const m = Math.round(abs / 60000);
+  if (m < 60) return `${sign}${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${sign}${h}h ${m % 60}m`;
+  const d = Math.floor(h / 24);
+  return `${sign}${d}d ${h % 24}h`;
 }
 
 function clamp(n: number, min: number, max: number): number {
