@@ -10,6 +10,7 @@ import { SymbolSearch } from "./SymbolSearch";
 import { Btn, StatusBadge } from "./ui";
 import { Icon } from "./icons";
 import { InstallButton } from "./PwaManager";
+import { BrandMark, Wordmark } from "./brand";
 
 const NAV = [
   { href: "/", label: "Chart" },
@@ -21,6 +22,7 @@ const NAV = [
   { href: "/journal", label: "Journal" },
   { href: "/calendar", label: "Calendar" },
   { href: "/status", label: "Status" },
+  { href: "/settings", label: "Settings" },
 ];
 
 export function AppTopBar() {
@@ -40,14 +42,9 @@ export function AppTopBar() {
 
   return (
     <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-elev)] px-2 sm:px-3">
-      <Link href="/" className="flex shrink-0 items-center gap-1.5">
-        <span
-          className="flex h-6 w-6 items-center justify-center rounded"
-          style={{ background: "linear-gradient(135deg,#0ea5e9,#22c55e)" }}
-        >
-          <span className="text-[12px] font-black text-[#04121d]">M</span>
-        </span>
-        <span className="hidden text-[13px] font-semibold tracking-tight sm:inline">MarketPulse</span>
+      <Link href="/" className="flex shrink-0 items-center gap-2" aria-label="DEVXTRADES home">
+        <BrandMark size={22} />
+        <Wordmark className="hidden sm:inline" />
       </Link>
 
       <nav className="mask-fade hidden items-center gap-0.5 overflow-x-auto md:flex">
@@ -105,6 +102,9 @@ export function AppTopBar() {
         </div>
 
         <InstallButton />
+        <Link href="/settings" className="tool-grid-btn" title="Settings · Data providers" aria-label="Settings">
+          <Icon name="settings" size={15} />
+        </Link>
         <button
           className="tool-grid-btn"
           onClick={() => updateSettings({ theme: settings.theme === "dark" ? "light" : "dark" })}

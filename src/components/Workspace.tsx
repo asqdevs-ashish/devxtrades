@@ -13,6 +13,7 @@ import { BacktestPanel } from "./panels/BacktestPanel";
 import { JournalPanel } from "./panels/JournalPanel";
 import { DataPanel } from "./panels/DataPanel";
 import { Icon } from "./icons";
+import { LoadingScreen } from "./brand";
 import type { ChartType } from "@/lib/chart/types";
 
 type BottomTab = "alerts" | "paper" | "backtest" | "journal" | "data";
@@ -40,16 +41,17 @@ export function Workspace() {
   const [hoveredTime, setHoveredTime] = useState<number | null>(null);
   const [mobilePane, setMobilePane] = useState<null | "watchlist" | "alerts" | "paper" | "data">(null);
 
-  useAlertEngine();
+  const hydrated = useAppStore((s) => s.hydrated);
 
-  // Mark the store as hydrated for components that need persisted values.
-  useEffect(() => {
-    useAppStore.getState().setHydrated(true);
-  }, []);
+  useAlertEngine();
 
   useEffect(() => {
     document.documentElement.classList.toggle("light", settings.theme === "light");
   }, [settings.theme]);
+
+  // The workspace (watchlists, drawings, layouts) is restored from SQLite before the charts mount, so nothing
+  // is drawn against default slots and then overwritten.
+  if (!hydrated) return <LoadingScreen label="Loading workspace" />;
 
   const active = slots[activeSlot] ?? slots[0];
   const count = settings.layout === "single" ? 1 : settings.layout === "two" ? 2 : 4;

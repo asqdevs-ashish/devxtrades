@@ -6,6 +6,7 @@ import { liveStreamFor } from "@/lib/market/streams";
 import { fetchCandles, fetchQuotes } from "@/lib/client/api";
 import { BinanceStream, type StreamState } from "@/lib/client/binanceStream";
 import { useNow } from "@/hooks/useQuotes";
+import { LiveBucketAggregator } from "@/lib/market/liveAggregator";
 
 export interface SeriesState {
   candles: Candle[];
@@ -43,7 +44,12 @@ function mergeCandle(candles: Candle[], update: Candle): Candle[] {
   return candles;
 }
 
-export function useMarketSeries(instrumentId: string, timeframe: string, mode: "live" | "demo"): SeriesState {
+export function useMarketSeries(
+  instrumentId: string,
+  timeframe: string,
+  mode: "live" | "demo",
+  provider: string | null = null,
+): SeriesState {
   const [candles, setCandles] = useState<Candle[]>([]);
   const [series, setSeries] = useState<CandleSeries | null>(null);
   const [quote, setQuote] = useState<import("@/lib/market/types").Quote | null>(null);
@@ -65,13 +71,13 @@ export function useMarketSeries(instrumentId: string, timeframe: string, mode: "
     const controller = new AbortController();
     let cancelled = false;
 
-    fetchCandles({ instrumentId, timeframe, limit: 500, mode, signal: controller.signal })
+    fetchCandles({ instrumentId, timeframe, limit: 500, mode, signal: controller.signal, provider })
       .then((data) => {
         if (cancelled) return;
         setSeries(data);
         setCandles(data.candles);
         setLastUpdate(Date.now());
-        if (data.status === "not_configured" || data.status === "error") setError(data.note ?? "Provider error");
+        if (["not_configured", "error", "rate_limited", "disconnected"].includes(data.status)) setError(data.note ?? "Provider error");
         else setError(null);
       })
       .catch((err: unknown) => {
@@ -85,13 +91,13 @@ export function useMarketSeries(instrumentId: string, timeframe: string, mode: "
       cancelled = true;
       controller.abort();
     };
-  }, [instrumentId, timeframe, mode, reloadToken]);
+  }, [instrumentId, timeframe, mode, reloadToken, provider]);
 
   // Quote (also required for non-Binance providers and demo mode).
   useEffect(() => {
     let cancelled = false;
     const pull = () => {
-      fetchQuotes([instrumentId], mode)
+      fetchQuotes([instrumentId], mode, undefined, provider)
         .then((quotes) => {
           if (!cancelled && quotes[0]) setQuote(quotes[0]);
         })
@@ -105,16 +111,17 @@ export function useMarketSeries(instrumentId: string, timeframe: string, mode: "
       cancelled = true;
       clearInterval(interval);
     };
-  }, [instrumentId, mode]);
+  }, [instrumentId, mode, provider]);
 
   // Live WebSocket (Binance spot/futures only; public keyless streams).
   useEffect(() => {
     if (!descriptor) return;
     lastMessageRef.current = Date.now();
+    const aggregator = descriptor.bucketSeconds ? new LiveBucketAggregator(descriptor.bucketSeconds) : null;
     const streamClient = new BinanceStream(
       descriptor.url,
       (candle) => {
-        setCandles((prev) => mergeCandle(prev, candle));
+        setCandles((prev) => mergeCandle(prev, aggregator ? aggregator.apply(prev[prev.length - 1], candle) : candle));
         lastMessageRef.current = Date.now();
         setLastUpdate(Date.now());
       },
@@ -125,6 +132,7 @@ export function useMarketSeries(instrumentId: string, timeframe: string, mode: "
         lastMessageRef.current = Date.now();
       },
       (state) => setStream(state),
+      descriptor.volumeField,
     );
     streamClient.connect();
 
@@ -145,7 +153,7 @@ export function useMarketSeries(instrumentId: string, timeframe: string, mode: "
   useEffect(() => {
     if (mode === "demo" || descriptor) return;
     const interval = setInterval(() => {
-      fetchCandles({ instrumentId, timeframe, limit: 500, mode })
+      fetchCandles({ instrumentId, timeframe, limit: 500, mode, provider })
         .then((data) => {
           setSeries(data);
           setCandles(data.candles);
@@ -154,11 +162,14 @@ export function useMarketSeries(instrumentId: string, timeframe: string, mode: "
         .catch(() => undefined);
     }, 30_000);
     return () => clearInterval(interval);
-  }, [instrumentId, timeframe, mode, descriptor]);
+  }, [instrumentId, timeframe, mode, descriptor, provider]);
 
-  const stale = lastUpdate !== null && now - lastUpdate > 120_000 && series?.status !== "not_configured";
+  // A feed is stale when nothing new arrived for 2 minutes. Historical/end-of-day sources are never "live", so they
+  // keep their HISTORICAL label; error-type statuses are passed through unchanged.
+  const passthrough: FeedStatus[] = ["not_configured", "rate_limited", "error", "historical", "demo", "disconnected"];
+  const stale = lastUpdate !== null && now - lastUpdate > 120_000;
   const status: FeedStatus =
-    series?.status === "not_configured" ? "not_configured" : stale ? "stale" : series?.status ?? "connecting";
+    series && passthrough.includes(series.status) ? series.status : stale ? "stale" : series?.status ?? "connecting";
   const loading = !series && !error;
 
   return {

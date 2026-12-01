@@ -111,7 +111,7 @@ export function CalendarPanel() {
         <div className="rounded-md border border-[var(--border)] p-4 text-[11px] leading-relaxed text-[var(--text-muted)]">
           <p className="font-medium text-[var(--text-dim)]">No events shown</p>
           <p className="mt-1">
-            MarketPulse does not invent economic releases. To populate this calendar, enable Twelve Data with a plan that
+            DEVXTRADES does not invent economic releases. To populate this calendar, enable Twelve Data with a plan that
             includes the economic calendar endpoint:
           </p>
           <ol className="mt-2 list-decimal space-y-1 pl-4">

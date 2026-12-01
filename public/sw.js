@@ -1,9 +1,9 @@
-/* MarketPulse service worker — offline app shell, never stale prices. */
-const VERSION = "mp-v3";
+/* DEVXTRADES service worker — offline app shell, never stale prices. */
+const VERSION = "dx-v1";
 const SHELL_CACHE = `${VERSION}-shell`;
 const STATIC_CACHE = `${VERSION}-static`;
 
-const SHELL = ["/", "/offline", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
+const SHELL = ["/", "/offline", "/manifest.webmanifest", "/icon.svg", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -44,7 +44,7 @@ self.addEventListener("fetch", (event) => {
             JSON.stringify({
               error: {
                 code: "OFFLINE",
-                message: "You are offline. MarketPulse does not serve cached prices as if they were live.",
+                message: "You are offline. DEVXTRADES does not serve cached prices as if they were live.",
               },
             }),
             { status: 503, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } },
@@ -91,7 +91,7 @@ self.addEventListener("fetch", (event) => {
 });
 
 self.addEventListener("push", (event) => {
-  let payload = { title: "MarketPulse alert", body: "A saved alert condition matched." };
+  let payload = { title: "DEVXTRADES alert", body: "A saved alert condition matched." };
   try {
     if (event.data) payload = { ...payload, ...event.data.json() };
   } catch (e) {
@@ -102,7 +102,7 @@ self.addEventListener("push", (event) => {
       body: payload.body,
       icon: "/icons/icon-192.png",
       badge: "/icons/icon-192.png",
-      tag: payload.tag || "marketpulse",
+      tag: payload.tag || "devxtrades",
       data: { url: payload.url || "/" },
     }),
   );

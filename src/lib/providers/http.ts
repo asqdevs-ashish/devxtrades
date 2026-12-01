@@ -22,7 +22,7 @@ export async function fetchJson<T>(
       const res = await fetch(url, {
         signal: controller.signal,
         cache: "no-store",
-        headers: { Accept: "application/json", "User-Agent": "MarketPulse/0.1", ...headers },
+        headers: { Accept: "application/json", "User-Agent": "DEVXTRADES/1.0 (personal use)", ...headers },
       });
       if (res.status === 429) {
         throw new ProviderError(provider, "Rate limit reached by upstream provider", "RATE_LIMITED");

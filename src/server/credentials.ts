@@ -187,6 +187,38 @@ export function saveProviderConfig(provider: ProviderKey, input: SaveProviderInp
   invalidateProviderConfig(provider);
 }
 
+/**
+ * Run `fn` with unsaved credential values layered over the stored ones (Settings → "Test" before "Save").
+ * The override lives only in the in-memory memo for the duration of the call and is never written to disk.
+ */
+export async function withTemporaryCredentials<T>(
+  provider: ProviderKey,
+  input: SaveProviderInput,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const entry = catalogEntry(provider);
+  invalidateProviderConfig(provider);
+  const base = getProviderConfig(provider);
+  const allowed = new Set((entry?.fields ?? []).map((f) => f.key));
+  const extra = Object.fromEntries(
+    Object.entries(input.credentials ?? {})
+      .filter(([k, v]) => allowed.has(k) && String(v ?? "").trim())
+      .map(([k, v]) => [k, String(v).trim()]),
+  );
+  memo.set(provider, {
+    ...base,
+    enabled: true,
+    environment: input.environment ?? base.environment,
+    credentials: { ...base.credentials, ...extra },
+    undecryptable: base.undecryptable.filter((f) => !(f in extra)),
+  });
+  try {
+    return await fn();
+  } finally {
+    invalidateProviderConfig(provider);
+  }
+}
+
 export function removeProviderConfig(provider: ProviderKey): void {
   const db = getDb();
   db.prepare("DELETE FROM provider_credentials WHERE provider = ?").run(provider);

@@ -1,7 +1,8 @@
 "use client";
 
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { markStoreHydrated, serverStorage, STORE_KEY } from "@/lib/client/serverStorage";
 import type { AssetClass } from "@/lib/market/types";
 import type { Drawing } from "@/lib/chart/types";
 import type { IndicatorInstance } from "@/lib/chart/types";
@@ -55,6 +56,41 @@ export interface CustomEma {
 
 export type LayoutMode = "single" | "two" | "four";
 
+/** Named set of indicator configs (e.g. an EMA ribbon template). */
+export interface IndicatorTemplate {
+  id: string;
+  name: string;
+  configs: IndicatorConfig[];
+  createdAt: number;
+}
+
+/** Named chart template: chart type, scale, visual toggles and indicators. */
+export interface ChartTemplate {
+  id: string;
+  name: string;
+  chartType: AppSettings["chartType"];
+  scaleMode: AppSettings["scaleMode"];
+  showVolume: boolean;
+  showSessions: boolean;
+  showVolumeProfile: boolean;
+  indicators: IndicatorConfig[];
+  createdAt: number;
+}
+
+export interface SavedBacktestReport {
+  id: string;
+  name: string;
+  instrumentId: string;
+  timeframe: string;
+  createdAt: number;
+  summary: Record<string, number | string | null>;
+}
+
+interface DrawingHistory {
+  past: Drawing[][];
+  future: Drawing[][];
+}
+
 export interface AppSettings {
   theme: "dark" | "light";
   dataMode: "live" | "demo";
@@ -83,6 +119,8 @@ export interface AppSettings {
   syncCrosshair: boolean;
   syncInterval: boolean;
   notificationsEnabled: boolean;
+  timezone: string;
+  preferredProviders: Record<string, string>;
 }
 
 interface ChartSlot {
@@ -106,7 +144,23 @@ interface AppState {
   screens: ScreenTemplate[];
   journal: JournalEntry[];
   favouriteInstruments: string[];
+  indicatorTemplates: IndicatorTemplate[];
+  chartTemplates: ChartTemplate[];
+  backtestReports: SavedBacktestReport[];
+  /** Per chart-key undo/redo stacks (session only, not persisted). */
+  drawingHistory: Record<string, DrawingHistory>;
   setHydrated: (v: boolean) => void;
+  undoDrawings: (key: string) => void;
+  redoDrawings: (key: string) => void;
+  saveIndicatorTemplate: (name: string, key: string) => void;
+  applyIndicatorTemplate: (id: string, key: string) => void;
+  deleteIndicatorTemplate: (id: string) => void;
+  saveChartTemplate: (name: string, key: string) => void;
+  applyChartTemplate: (id: string, key: string) => void;
+  deleteChartTemplate: (id: string) => void;
+  saveBacktestReport: (report: SavedBacktestReport) => void;
+  deleteBacktestReport: (id: string) => void;
+  setPreferredProvider: (instrumentId: string, provider: string | null) => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
   setSlot: (index: number, patch: Partial<ChartSlot>) => void;
   setActiveSlot: (index: number) => void;
@@ -241,6 +295,8 @@ export const useAppStore = create<AppState>()(
         syncCrosshair: true,
         syncInterval: false,
         notificationsEnabled: false,
+        timezone: "local",
+        preferredProviders: {},
       },
       slots: [
         { instrumentId: DEFAULT_SYMBOL, timeframe: "15m" },
@@ -260,12 +316,101 @@ export const useAppStore = create<AppState>()(
       screens: [],
       journal: [],
       favouriteInstruments: [DEFAULT_SYMBOL],
+      indicatorTemplates: [],
+      chartTemplates: [],
+      backtestReports: [],
+      drawingHistory: {},
       setHydrated: (v) => set({ hydrated: v }),
+      undoDrawings: (key) => {
+        const h = get().drawingHistory[key];
+        if (!h?.past.length) return;
+        const previous = h.past[h.past.length - 1];
+        const current = get().drawings[key] ?? [];
+        set({
+          drawings: { ...get().drawings, [key]: previous },
+          drawingHistory: {
+            ...get().drawingHistory,
+            [key]: { past: h.past.slice(0, -1), future: [current, ...h.future].slice(0, 100) },
+          },
+        });
+      },
+      redoDrawings: (key) => {
+        const h = get().drawingHistory[key];
+        if (!h?.future.length) return;
+        const [next, ...rest] = h.future;
+        const current = get().drawings[key] ?? [];
+        set({
+          drawings: { ...get().drawings, [key]: next },
+          drawingHistory: { ...get().drawingHistory, [key]: { past: [...h.past, current].slice(-100), future: rest } },
+        });
+      },
+      saveIndicatorTemplate: (name, key) => {
+        const configs = get().indicators[key] ?? defaultIndicatorConfigs();
+        const tpl: IndicatorTemplate = { id: `it_${Date.now()}`, name: name.trim() || "Template", configs, createdAt: Date.now() };
+        set({ indicatorTemplates: [tpl, ...get().indicatorTemplates.filter((t) => t.name !== tpl.name)] });
+      },
+      applyIndicatorTemplate: (id, key) => {
+        const tpl = get().indicatorTemplates.find((t) => t.id === id);
+        if (!tpl) return;
+        const configs = tpl.configs.map((c) => ({ ...c, id: `${c.indicatorId}_${Math.random().toString(36).slice(2, 7)}` }));
+        set({ indicators: { ...get().indicators, [key]: configs } });
+      },
+      deleteIndicatorTemplate: (id) => set({ indicatorTemplates: get().indicatorTemplates.filter((t) => t.id !== id) }),
+      saveChartTemplate: (name, key) => {
+        const st = get().settings;
+        const tpl: ChartTemplate = {
+          id: `ct_${Date.now()}`,
+          name: name.trim() || "Chart template",
+          chartType: st.chartType,
+          scaleMode: st.scaleMode,
+          showVolume: st.showVolume,
+          showSessions: st.showSessions,
+          showVolumeProfile: st.showVolumeProfile,
+          indicators: get().indicators[key] ?? defaultIndicatorConfigs(),
+          createdAt: Date.now(),
+        };
+        set({ chartTemplates: [tpl, ...get().chartTemplates.filter((t) => t.name !== tpl.name)] });
+      },
+      applyChartTemplate: (id, key) => {
+        const tpl = get().chartTemplates.find((t) => t.id === id);
+        if (!tpl) return;
+        set({
+          settings: {
+            ...get().settings,
+            chartType: tpl.chartType,
+            scaleMode: tpl.scaleMode,
+            showVolume: tpl.showVolume,
+            showSessions: tpl.showSessions,
+            showVolumeProfile: tpl.showVolumeProfile,
+          },
+          indicators: {
+            ...get().indicators,
+            [key]: tpl.indicators.map((c) => ({ ...c, id: `${c.indicatorId}_${Math.random().toString(36).slice(2, 7)}` })),
+          },
+        });
+      },
+      deleteChartTemplate: (id) => set({ chartTemplates: get().chartTemplates.filter((t) => t.id !== id) }),
+      saveBacktestReport: (report) => set({ backtestReports: [report, ...get().backtestReports].slice(0, 30) }),
+      deleteBacktestReport: (id) => set({ backtestReports: get().backtestReports.filter((r) => r.id !== id) }),
+      setPreferredProvider: (instrumentId, provider) => {
+        const next = { ...(get().settings.preferredProviders ?? {}) };
+        if (provider) next[instrumentId] = provider;
+        else delete next[instrumentId];
+        set({ settings: { ...get().settings, preferredProviders: next } });
+      },
       updateSettings: (patch) => set({ settings: { ...get().settings, ...patch } }),
       setSlot: (index, patch) =>
         set({ slots: get().slots.map((s, i) => (i === index ? { ...s, ...patch } : s)) }),
       setActiveSlot: (index) => set({ activeSlot: index }),
-      setDrawings: (key, drawings) => set({ drawings: { ...get().drawings, [key]: drawings } }),
+      setDrawings: (key, drawings) => {
+        const current = get().drawings[key] ?? [];
+        if (JSON.stringify(current) === JSON.stringify(drawings)) return;
+        const h = get().drawingHistory[key] ?? { past: [], future: [] };
+        set({
+          drawings: { ...get().drawings, [key]: drawings },
+          drawingHistory: { ...get().drawingHistory, [key]: { past: [...h.past, current].slice(-100), future: [] } },
+        });
+      },
       addIndicator: (key, indicatorId) => {
         const def = getIndicator(indicatorId);
         if (!def) return;
@@ -368,8 +513,28 @@ export const useAppStore = create<AppState>()(
       deleteJournalEntry: (id) => set({ journal: get().journal.filter((e) => e.id !== id) }),
     }),
     {
-      name: "marketpulse-v1",
-      version: 1,
+      name: STORE_KEY,
+      version: 2,
+      storage: createJSONStorage(() => serverStorage),
+      // v1 (MarketPulse) to v2 (DEVXTRADES): new slices get defaults, settings gain timezone/provider choice.
+      migrate: (persisted) => {
+        const p = (persisted ?? {}) as Partial<AppState>;
+        return {
+          ...p,
+          settings: { timezone: "local", preferredProviders: {}, ...(p.settings ?? {}) },
+          indicatorTemplates: p.indicatorTemplates ?? [],
+          chartTemplates: p.chartTemplates ?? [],
+          backtestReports: p.backtestReports ?? [],
+        } as AppState;
+      },
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<AppState>;
+        return { ...current, ...p, settings: { ...current.settings, ...(p.settings ?? {}) } };
+      },
+      onRehydrateStorage: () => () => {
+        markStoreHydrated();
+        useAppStore.setState({ hydrated: true });
+      },
       partialize: (state) => ({
         settings: state.settings,
         slots: state.slots,
@@ -385,6 +550,9 @@ export const useAppStore = create<AppState>()(
         screens: state.screens,
         journal: state.journal,
         favouriteInstruments: state.favouriteInstruments,
+        indicatorTemplates: state.indicatorTemplates,
+        chartTemplates: state.chartTemplates,
+        backtestReports: state.backtestReports,
       }),
     },
   ),

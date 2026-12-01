@@ -17,6 +17,8 @@ export async function fetchCandles(params: {
   limit?: number;
   mode: "live" | "demo";
   signal?: AbortSignal;
+  provider?: string | null;
+  endTime?: number;
 }): Promise<CandleSeries> {
   const q = new URLSearchParams({
     instrument: params.instrumentId,
@@ -24,6 +26,8 @@ export async function fetchCandles(params: {
     limit: String(params.limit ?? 500),
     mode: params.mode,
   });
+  if (params.provider) q.set("provider", params.provider);
+  if (params.endTime) q.set("endTime", String(Math.floor(params.endTime)));
   return getJson<CandleSeries>(`${BASE}/market/candles?${q}`, params.signal);
 }
 
@@ -31,9 +35,11 @@ export async function fetchQuotes(
   instrumentIds: string[],
   mode: "live" | "demo",
   signal?: AbortSignal,
+  provider?: string | null,
 ): Promise<Quote[]> {
   if (!instrumentIds.length) return [];
   const q = new URLSearchParams({ instruments: instrumentIds.join(","), mode });
+  if (provider && instrumentIds.length === 1) q.set("provider", provider);
   const data = await getJson<{ quotes: Quote[] }>(`${BASE}/market/quote?${q}`, signal);
   return data.quotes;
 }

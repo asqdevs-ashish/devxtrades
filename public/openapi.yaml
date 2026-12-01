@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: MarketPulse API
+  title: DEVXTRADES API
   version: 1.0.0
   description: >
     Read-only market data API for Forex, Crypto and Commodities. Every response carries data provenance

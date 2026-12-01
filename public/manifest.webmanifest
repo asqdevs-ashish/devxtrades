@@ -1,7 +1,7 @@
 {
-  "name": "MarketPulse — Forex, Crypto & Commodities",
-  "short_name": "MarketPulse",
-  "description": "TradingView-inspired technical analysis terminal for Forex, Cryptocurrency and Commodities. EMA-first indicators, drawing tools, alerts, backtesting and paper trading.",
+  "name": "DEVXTRADES",
+  "short_name": "DEVXTRADES",
+  "description": "Personal trading-analysis terminal for Forex, Crypto and Commodities: free data sources, EMA-first indicators, drawing tools, server-side alerts, backtesting and paper trading.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
@@ -10,6 +10,7 @@
   "orientation": "any",
   "background_color": "#070b13",
   "theme_color": "#0b1220",
+  "lang": "en",
   "categories": ["finance", "productivity", "business"],
   "icons": [
     {
@@ -53,6 +54,11 @@
       "name": "Paper trading",
       "short_name": "Paper",
       "url": "/paper"
+    },
+    {
+      "name": "Data providers",
+      "short_name": "Settings",
+      "url": "/settings"
     }
   ]
 }

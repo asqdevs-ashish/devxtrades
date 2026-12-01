@@ -12,6 +12,7 @@ import { useStatus } from "@/hooks/useStatus";
 import { useOnlineStatus } from "@/hooks/useQuotes";
 import { formatCompact } from "@/lib/market/sessions";
 import { Btn, IconBtn, Select, StatusBadge, Toggle } from "../ui";
+import { PROVIDER_LABELS } from "@/lib/providers/catalog";
 import { Icon } from "../icons";
 import { SymbolSearch } from "../SymbolSearch";
 import { DrawingToolbar } from "./DrawingToolbar";
@@ -65,15 +66,23 @@ export function ChartPanel({
   const removeIndicator = useAppStore((s) => s.removeIndicator);
   const toggleIndicator = useAppStore((s) => s.toggleIndicator);
   const toggleFavourite = useAppStore((s) => s.toggleFavourite);
+  const undoDrawings = useAppStore((s) => s.undoDrawings);
+  const redoDrawings = useAppStore((s) => s.redoDrawings);
+  const setPreferredProvider = useAppStore((s) => s.setPreferredProvider);
+  const history = useAppStore((s) => s.drawingHistory);
   const favourites = useAppStore((s) => s.favouriteInstruments);
 
+  const activeSlotIndex = useAppStore((s) => s.activeSlot);
+  const isActive = activeSlotIndex === slotIndex;
   const slot = slots[slotIndex] ?? slots[0];
   const instrument = getInstrument(slot.instrumentId);
   const key = chartKey(slot.instrumentId, slot.timeframe);
+  const preferredProvider = settings.preferredProviders?.[slot.instrumentId] ?? null;
   const { candles, series, quote, loading, error, stream, status, reload } = useMarketSeries(
     slot.instrumentId,
     slot.timeframe,
     settings.dataMode,
+    preferredProvider,
   );
   const { status: serverStatus } = useStatus(120_000);
   const online = useOnlineStatus();
@@ -217,6 +226,53 @@ export function ChartPanel({
     engineRef.current?.setSyncedTime(syncedTime ?? null);
   }, [syncedTime]);
 
+  const flushPending = useCallback(() => {
+    if (persistTimer.current) {
+      clearTimeout(persistTimer.current);
+      persistTimer.current = null;
+    }
+    if (pendingDrawings.current) {
+      setDrawings(key, pendingDrawings.current);
+      pendingDrawings.current = null;
+    }
+  }, [key, setDrawings]);
+
+  const undo = useCallback(() => {
+    flushPending();
+    undoDrawings(key);
+  }, [flushPending, undoDrawings, key]);
+
+  const redo = useCallback(() => {
+    flushPending();
+    redoDrawings(key);
+  }, [flushPending, redoDrawings, key]);
+
+  const canUndo = Boolean(history[key]?.past.length) || Boolean(pendingDrawings.current);
+  const canRedo = Boolean(history[key]?.future.length);
+
+  useEffect(() => {
+    if (!isActive) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        undo();
+      } else if (k === "y" || (k === "z" && e.shiftKey)) {
+        e.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isActive, undo, redo]);
+
+  const supported = series?.supportedTimeframes?.length ? new Set(series.supportedTimeframes) : null;
+  const tfDisabled = (tf: string) => Boolean(supported && !supported.has(tf));
+  const alternatives = series?.alternatives ?? [];
+
   const changePct = useMemo(() => {
     if (quote?.changePct24h !== null && quote?.changePct24h !== undefined) return quote.changePct24h;
     if (candles.length > 1) {
@@ -312,8 +368,35 @@ export function ChartPanel({
           </span>
         ) : null}
         <div className="ml-auto flex items-center gap-2">
-          <StatusBadge status={effectiveStatus} />
-          <span className="hidden text-[10px] text-[var(--text-muted)] md:inline">{series?.provider?.toUpperCase()}</span>
+          <StatusBadge status={effectiveStatus} detail={series?.note} />
+          {series?.sourceLabel ? (
+            <span
+              className="hidden max-w-[260px] truncate text-[10px] text-[var(--text-muted)] lg:inline"
+              title={`${series.sourceLabel} · ${series.providerSymbol}${series.volumeNote ? ` · ${series.volumeNote}` : ""}`}
+              data-testid="chart-source"
+            >
+              {series.sourceLabel}
+            </span>
+          ) : null}
+          {alternatives.length > 1 && settings.dataMode === "live" ? (
+            <select
+              className="input hidden w-auto py-0.5 text-[10px] md:block"
+              value={preferredProvider ?? ""}
+              onChange={(e) => setPreferredProvider(slot.instrumentId, e.target.value || null)}
+              aria-label="Data source"
+              title="Data source for this instrument"
+            >
+              <option value="">Source: auto ({series?.provider ?? "…"})</option>
+              {alternatives.map((a) => (
+                <option key={a.provider} value={a.provider} disabled={!a.ready}>
+                  {PROVIDER_LABELS[a.provider] ?? a.provider} · {a.kind}
+                  {a.ready ? "" : " (not configured)"}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="hidden text-[10px] text-[var(--text-muted)] md:inline">{series?.provider?.toUpperCase()}</span>
+          )}
           {stream?.status === "reconnecting" ? (
             <span className="text-[10px]" style={{ color: "var(--warn)" }}>
               reconnecting…
@@ -333,6 +416,8 @@ export function ChartPanel({
             <button
               key={tf}
               className={`btn border-transparent bg-transparent px-1.5 ${slot.timeframe === tf ? "btn-active" : ""}`}
+              disabled={tfDisabled(tf)}
+              title={tfDisabled(tf) ? `${tf} is not available from ${series?.provider ?? "this source"}` : undefined}
               onClick={() => {
                 if (settings.syncInterval) {
                   slots.forEach((_s, i) => setSlot(i, { timeframe: tf }));
@@ -353,12 +438,16 @@ export function ChartPanel({
           >
             <option value="">More…</option>
             {TIMEFRAMES.map((t) => (
-              <option key={t.id} value={t.id}>
+              <option key={t.id} value={t.id} disabled={tfDisabled(t.id)}>
                 {t.label}
+                {tfDisabled(t.id) ? " (n/a)" : ""}
               </option>
             ))}
           </select>
         </div>
+        <div className="mx-1 h-4 w-px bg-[var(--border)]" />
+        <IconBtn name="undo" label="Undo drawing (Ctrl+Z)" size={14} onClick={undo} disabled={!canUndo} />
+        <IconBtn name="redo" label="Redo drawing (Ctrl+Y)" size={14} onClick={redo} disabled={!canRedo} />
         <div className="mx-1 h-4 w-px bg-[var(--border)]" />
         <button
           className="btn gap-1"
@@ -450,9 +539,26 @@ export function ChartPanel({
       {notConfigured ? (
         <div className="border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--warn)_10%,transparent)] px-3 py-1.5 text-[11px] text-[var(--warn)]">
           {error ?? "No provider configured for this instrument."}{" "}
-          <a className="underline" href="/status">
-            Provider status
+          <a className="underline" href="/settings">
+            Settings → Data providers
           </a>
+        </div>
+      ) : null}
+      {series?.fallbackFrom ? (
+        <div className="border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--warn)_10%,transparent)] px-3 py-1 text-[11px] text-[var(--warn)]">
+          Source changed: {PROVIDER_LABELS[series.fallbackFrom] ?? series.fallbackFrom} is unavailable, so this chart shows{" "}
+          {series.sourceLabel ?? series.provider}.
+        </div>
+      ) : null}
+      {status === "rate_limited" ? (
+        <div className="border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--down)_10%,transparent)] px-3 py-1 text-[11px] text-[var(--down)]">
+          RATE LIMITED: {error ?? series?.note ?? "free-tier limit reached"}
+        </div>
+      ) : null}
+      {status === "historical" && settings.dataMode === "live" ? (
+        <div className="border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--accent)_8%,transparent)] px-3 py-1 text-[11px] text-[var(--accent)]">
+          HISTORICAL · {series?.sourceLabel ?? "end-of-day data"}. Last observation{" "}
+          {series?.exchangeTs ? new Date(series.exchangeTs).toISOString().slice(0, 10) : "n/a"}. Not a live price.
         </div>
       ) : null}
       {settings.dataMode === "demo" ? (
@@ -511,8 +617,12 @@ export function ChartPanel({
           {!compact ? (
             <div className="pointer-events-none absolute bottom-7 left-2 hidden items-center gap-3 text-[10px] text-[var(--text-muted)] md:flex">
               <span>{candles.length} bars</span>
-              <span>{series?.providerSymbol}</span>
-              <span>vol {formatCompact(quote?.volume24h ?? null)}</span>
+              <span>
+                {series?.provider} · {series?.providerSymbol}
+              </span>
+              {series?.exchangeTs ? <span title="Provider timestamp of the latest bar">data {new Date(series.exchangeTs).toLocaleString()}</span> : null}
+              {series?.volumeNote ? <span title="What the volume pane represents">{series.volumeNote}</span> : null}
+              <span>vol 24h {formatCompact(quote?.volume24h ?? null)}</span>
               {stream?.status === "open" ? <span style={{ color: "var(--up)" }}>stream connected</span> : null}
             </div>
           ) : null}

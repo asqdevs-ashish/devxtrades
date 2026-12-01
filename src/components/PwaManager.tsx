@@ -68,7 +68,7 @@ export function PwaManager() {
         </div>
       ) : serverDown ? (
         <div className="pointer-events-auto rounded-md border border-[var(--down)] bg-[var(--panel)] px-3 py-1.5 text-[11px] text-[var(--down)] shadow-lg">
-          Cannot reach the MarketPulse server — live feeds unavailable.
+          Cannot reach the DEVXTRADES server — live feeds unavailable.
         </div>
       ) : null}
       {updateReady ? (
@@ -110,12 +110,12 @@ export function InstallButton() {
   return (
     <button
       className={`tool-grid-btn ${prompt ? "" : "hidden sm:inline-flex"}`}
-      title={prompt ? "Install MarketPulse" : "Install via your browser menu"}
+      title={prompt ? "Install DEVXTRADES" : "Install via your browser menu"}
       aria-label="Install app"
       onClick={async () => {
         if (!prompt) {
           alert(
-            "To install MarketPulse:\n\n• Chrome/Edge desktop: address-bar install icon or menu → Cast, save and share → Install page as app.\n• Android Chrome: menu → Install app.\n• iPhone Safari: Share → Add to Home Screen.",
+            "To install DEVXTRADES:\n\n• Chrome/Edge desktop: address-bar install icon or menu → Cast, save and share → Install page as app.\n• Android Chrome: menu → Install app.\n• iPhone Safari: Share → Add to Home Screen.",
           );
           return;
         }

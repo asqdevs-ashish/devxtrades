@@ -1,54 +1,46 @@
 import { getInstrument } from "@/lib/market/instruments";
+import { binanceInterval, planTimeframe, timeframeSeconds } from "@/lib/market/timeframes";
 
 /** Binance WebSocket stream descriptors for the browser client (public, keyless streams). */
 
 export interface LiveStream {
   url: string;
-  provider: "binance" | "binance-futures";
+  provider: "binance" | "binance-futures" | "binance-coinm";
   /** Stream names we subscribed to, kept for duplicate/gap diagnostics. */
   streams: string[];
+  /** Kline interval actually subscribed (the native base for aggregated timeframes). */
+  baseInterval: string;
+  /** Set when the chart timeframe is aggregated client-side from `baseInterval` klines. */
+  bucketSeconds: number | null;
+  /** COIN-M klines report contracts in `v`; base-asset volume is in `q`. */
+  volumeField: "v" | "q";
 }
 
-const SPOT_WS = "wss://stream.binance.com:9443/stream";
-const FUTURES_WS = "wss://fstream.binance.com/stream";
+const WS_BASE: Record<LiveStream["provider"], string> = {
+  binance: "wss://stream.binance.com:9443/stream",
+  "binance-futures": "wss://fstream.binance.com/stream",
+  "binance-coinm": "wss://dstream.binance.com/stream",
+};
 
 export function liveStreamFor(instrumentId: string, timeframe: string): LiveStream | null {
   const instrument = getInstrument(instrumentId);
-  if (!instrument) return null;
-  const source = instrument.sources[0];
+  const source = instrument?.sources[0];
   if (!source) return null;
+  const provider = source.provider;
+  if (provider !== "binance" && provider !== "binance-futures" && provider !== "binance-coinm") return null;
+  const plan = planTimeframe(provider, timeframe);
+  if (!plan) return null;
   const symbol = source.symbol.toLowerCase();
-  if (source.provider === "binance") {
-    const streams = [`${symbol}@kline_${binanceWsInterval(timeframe)}`, `${symbol}@bookTicker`];
-    return { url: `${SPOT_WS}?streams=${streams.join("/")}`, provider: "binance", streams };
-  }
-  if (source.provider === "binance-futures") {
-    const streams = [`${symbol}@kline_${binanceWsInterval(timeframe)}`, `${symbol}@bookTicker`];
-    return { url: `${FUTURES_WS}?streams=${streams.join("/")}`, provider: "binance-futures", streams };
-  }
-  return null;
-}
-
-function binanceWsInterval(tf: string): string {
-  const map: Record<string, string> = {
-    "1s": "1s",
-    "1m": "1m",
-    "3m": "3m",
-    "5m": "5m",
-    "15m": "15m",
-    "30m": "30m",
-    "45m": "45m",
-    "1h": "1h",
-    "2h": "2h",
-    "3h": "3h",
-    "4h": "4h",
-    "6h": "6h",
-    "12h": "12h",
-    "1D": "1d",
-    "1W": "1w",
-    "1M": "1M",
+  const interval = binanceInterval(plan.base);
+  const streams = [`${symbol}@kline_${interval}`, `${symbol}@bookTicker`];
+  return {
+    url: `${WS_BASE[provider]}?streams=${streams.join("/")}`,
+    provider,
+    streams,
+    baseInterval: plan.base,
+    bucketSeconds: plan.native ? null : timeframeSeconds(timeframe),
+    volumeField: provider === "binance-coinm" ? "q" : "v",
   };
-  return map[tf] ?? "1m";
 }
 
 /** Binance combined-stream message shape we actually consume. */

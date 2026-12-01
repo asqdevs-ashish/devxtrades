@@ -4,22 +4,24 @@ import { PwaManager } from "@/components/PwaManager";
 import { Toaster } from "@/components/toast";
 
 export const metadata: Metadata = {
-  title: "MarketPulse — Forex, Crypto & Commodities analysis",
+  title: { default: "DEVXTRADES", template: "%s · DEVXTRADES" },
   description:
-    "TradingView-inspired technical analysis PWA for Forex, Cryptocurrency and Commodities. Live Binance data, EMA-first indicators, drawing tools, alerts, backtesting and paper trading.",
-  applicationName: "MarketPulse",
+    "DEVXTRADES: personal trading-analysis terminal for Forex, Crypto and Commodities. Free data sources, EMA-first indicators, drawing tools, server-side alerts, backtesting and paper trading.",
+  applicationName: "DEVXTRADES",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
-    title: "MarketPulse",
+    title: "DEVXTRADES",
     statusBarStyle: "black-translucent",
   },
   icons: {
     icon: [
+      { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/icons/favicon-32.png", sizes: "32x32", type: "image/png" },
       { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
       { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
     ],
-    apple: [{ url: "/icons/icon-192.png", sizes: "192x192" }],
+    apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180" }],
   },
   other: {
     "mobile-web-app-capable": "yes",
@@ -41,7 +43,7 @@ export const viewport: Viewport = {
 const themeScript = `
 (function(){
   try {
-    var raw = localStorage.getItem('marketpulse-v1');
+    var raw = localStorage.getItem('devxtrades-v1') || localStorage.getItem('marketpulse-v1');
     var theme = 'dark';
     if (raw) {
       var parsed = JSON.parse(raw);

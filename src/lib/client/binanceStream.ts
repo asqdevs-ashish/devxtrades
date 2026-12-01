@@ -28,6 +28,7 @@ export class BinanceStream {
     private onKline: (candle: Candle, closed: boolean) => void,
     private onBook?: (bid: number, ask: number) => void,
     private onState?: (state: StreamState) => void,
+    private volumeField: "v" | "q" = "v",
   ) {
     this.url = url;
   }
@@ -71,7 +72,7 @@ export class BinanceStream {
             h: Number(k.h),
             l: Number(k.l),
             c: Number(k.c),
-            v: Number(k.v),
+            v: Number(this.volumeField === "q" ? (k.q ?? k.v) : k.v),
           },
           Boolean(k.x),
         );
