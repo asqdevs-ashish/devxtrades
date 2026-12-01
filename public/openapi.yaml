@@ -1,0 +1,369 @@
+openapi: 3.1.0
+info:
+  title: MarketPulse API
+  version: 1.0.0
+  description: >
+    Read-only market data API for Forex, Crypto and Commodities. Every response carries data provenance
+    (instrument identity, provider, exchange, exchange timestamp, receive timestamp, freshness status and a
+    live/demo flag). No endpoint returns synthetic data while claiming it is live.
+servers:
+  - url: /api/v1
+tags:
+  - name: Instruments
+  - name: Market
+  - name: Calendar
+paths:
+  /instruments:
+    get:
+      tags: [Instruments]
+      summary: List instruments
+      parameters:
+        - name: assetClass
+          in: query
+          schema: { type: string, enum: [forex, crypto, commodity] }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: available
+          in: query
+          schema: { type: string, enum: ["true"] }
+      responses:
+        "200":
+          description: Instrument catalogue
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, instruments]
+                properties:
+                  count: { type: integer }
+                  instruments:
+                    type: array
+                    items: { $ref: "#/components/schemas/Instrument" }
+        "400": { $ref: "#/components/responses/Error" }
+  /instruments/{id}:
+    get:
+      tags: [Instruments]
+      summary: Get one instrument and its configured sources
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Instrument with source status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  instrument: { $ref: "#/components/schemas/Instrument" }
+                  sources:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        provider: { type: string }
+                        symbol: { type: string }
+                        kind: { type: string }
+                        configured: { type: boolean }
+                        realtime: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
+  /market/candles:
+    get:
+      tags: [Market]
+      summary: OHLCV candles
+      parameters:
+        - name: instrument
+          in: query
+          required: true
+          schema: { type: string }
+          example: crypto:binance:BTCUSDT
+        - name: timeframe
+          in: query
+          schema: { type: string, default: 1h }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 10, maximum: 1000, default: 500 }
+        - name: mode
+          in: query
+          schema: { type: string, enum: [live, demo] }
+      responses:
+        "200":
+          description: Candle series with provenance (may be empty with status not_configured)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CandleSeries" }
+        "400": { $ref: "#/components/responses/Error" }
+  /market/quote:
+    get:
+      tags: [Market]
+      summary: Latest quotes
+      parameters:
+        - name: instrument
+          in: query
+          schema: { type: string }
+        - name: instruments
+          in: query
+          description: Comma separated, max 40
+          schema: { type: string }
+        - name: mode
+          in: query
+          schema: { type: string, enum: [live, demo] }
+      responses:
+        "200":
+          description: Quotes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  receivedAt: { type: integer }
+                  quotes:
+                    type: array
+                    items: { $ref: "#/components/schemas/Quote" }
+        "400": { $ref: "#/components/responses/Error" }
+  /market/depth:
+    get:
+      tags: [Market]
+      summary: Order book snapshot
+      parameters:
+        - name: instrument
+          in: query
+          required: true
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 5, maximum: 100, default: 20 }
+        - name: mode
+          in: query
+          schema: { type: string, enum: [live, demo] }
+      responses:
+        "200":
+          description: Depth (empty arrays when the provider has no depth endpoint)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  instrumentId: { type: string }
+                  provider: { type: string }
+                  bids:
+                    type: array
+                    items: { $ref: "#/components/schemas/Level" }
+                  asks:
+                    type: array
+                    items: { $ref: "#/components/schemas/Level" }
+                  exchangeTs: { type: [integer, "null"] }
+                  receivedAt: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+  /market/status:
+    get:
+      tags: [Market]
+      summary: Provider capability matrix and server state
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  serverTime: { type: integer }
+                  dataMode: { type: string, enum: [live, demo] }
+                  forexOpen: { type: boolean }
+                  sessions:
+                    type: array
+                    items: { type: string }
+                  providers:
+                    type: array
+                    items: { $ref: "#/components/schemas/ProviderStatus" }
+                  redistribution:
+                    type: object
+                    properties:
+                      verified: { type: boolean }
+                      note: { type: string }
+  /market/sources:
+    get:
+      tags: [Market]
+      summary: Provenance audit for one instrument/timeframe
+      parameters:
+        - name: instrument
+          in: query
+          schema: { type: string }
+        - name: timeframe
+          in: query
+          schema: { type: string, default: 1h }
+      responses:
+        "200":
+          description: Provenance sample
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  instrumentId: { type: string }
+                  provider: { type: string }
+                  providerSymbol: { type: string }
+                  exchange: { type: [string, "null"] }
+                  exchangeTs: { type: [integer, "null"] }
+                  receivedAt: { type: integer }
+                  status: { $ref: "#/components/schemas/FeedStatus" }
+                  live: { type: boolean }
+                  sampleCount: { type: integer }
+                  lastCandle: { oneOf: [{ $ref: "#/components/schemas/Candle" }, { type: "null" }] }
+                  note: { type: [string, "null"] }
+  /calendar:
+    get:
+      tags: [Calendar]
+      summary: Economic calendar (only when a verified provider is configured)
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: Calendar events or an explicit not_configured/empty state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [ok, empty, error, not_configured] }
+                  from: { type: string }
+                  to: { type: string }
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        date: { type: string }
+                        country: { type: string }
+                        event: { type: string }
+                        importance: { type: string }
+                        actual: { type: string }
+                        forecast: { type: string }
+                        previous: { type: string }
+                  missing:
+                    type: array
+                    items: { type: string }
+                  note: { type: string }
+components:
+  responses:
+    Error:
+      description: Standard error envelope
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+  schemas:
+    FeedStatus:
+      type: string
+      enum: [live, delayed, stale, closed, connecting, disconnected, error, not_configured, demo]
+    Candle:
+      type: object
+      required: [t, o, h, l, c, v]
+      properties:
+        t: { type: integer, description: open time, epoch ms UTC }
+        o: { type: number }
+        h: { type: number }
+        l: { type: number }
+        c: { type: number }
+        v: { type: number }
+    Instrument:
+      type: object
+      properties:
+        id: { type: string, example: forex:EUR_USD }
+        symbol: { type: string, example: EUR/USD }
+        name: { type: string }
+        assetClass: { type: string, enum: [forex, crypto, commodity] }
+        exchange: { type: [string, "null"] }
+        base: { type: string }
+        quote: { type: string }
+        pricePrecision: { type: integer }
+        tickSize: { type: number }
+        pipSize: { type: [number, "null"] }
+        contractSize: { type: number }
+        category: { type: string }
+        keyless: { type: boolean }
+        note: { type: string }
+        sources:
+          type: array
+          items:
+            type: object
+            properties:
+              provider: { type: string }
+              symbol: { type: string }
+              kind: { type: string, enum: [spot, perpetual, futures, cfd, reference] }
+    CandleSeries:
+      type: object
+      properties:
+        instrumentId: { type: string }
+        provider: { type: string }
+        providerSymbol: { type: string }
+        exchange: { type: [string, "null"] }
+        exchangeTs: { type: [integer, "null"] }
+        receivedAt: { type: integer }
+        status: { $ref: "#/components/schemas/FeedStatus" }
+        live: { type: boolean }
+        timeframe: { type: string }
+        candles:
+          type: array
+          items: { $ref: "#/components/schemas/Candle" }
+        note: { type: [string, "null"] }
+    Quote:
+      type: object
+      properties:
+        instrumentId: { type: string }
+        provider: { type: string }
+        providerSymbol: { type: string }
+        exchange: { type: [string, "null"] }
+        exchangeTs: { type: [integer, "null"] }
+        receivedAt: { type: integer }
+        status: { $ref: "#/components/schemas/FeedStatus" }
+        live: { type: boolean }
+        price: { type: number }
+        bid: { type: [number, "null"] }
+        ask: { type: [number, "null"] }
+        changePct24h: { type: [number, "null"] }
+        high24h: { type: [number, "null"] }
+        low24h: { type: [number, "null"] }
+        volume24h: { type: [number, "null"] }
+        fundingRate: { type: [number, "null"] }
+        nextFundingTime: { type: [integer, "null"] }
+        openInterest: { type: [number, "null"] }
+    Level:
+      type: object
+      properties:
+        price: { type: number }
+        qty: { type: number }
+    ProviderStatus:
+      type: object
+      properties:
+        provider: { type: string }
+        label: { type: string }
+        configured: { type: boolean }
+        missing:
+          type: array
+          items: { type: string }
+        requiresCredentials: { type: boolean }
+        realtime: { type: string, enum: [websocket, polled, none] }
+        historical:
+          type: array
+          items: { type: string }
+        assetClasses:
+          type: array
+          items: { type: string }
+        depth: { type: boolean }
+        redistributionVerified: { type: boolean }
+        docsUrl: { type: string }

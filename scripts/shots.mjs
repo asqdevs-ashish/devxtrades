@@ -1,0 +1,15 @@
+import { chromium } from "playwright";
+const b = await chromium.launch();
+const d = await b.newContext({ viewport: { width: 1600, height: 950 } });
+const p = await d.newPage();
+await p.goto("http://localhost:3210/");
+await p.waitForTimeout(6000);
+await p.getByRole("button", { name: "Vol profile" }).click();
+await p.waitForTimeout(1200);
+await p.screenshot({ path: "test-results/final-desktop.png" });
+const m = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+const mp = await m.newPage();
+await mp.goto("http://localhost:3210/");
+await mp.waitForTimeout(6000);
+await mp.screenshot({ path: "test-results/final-mobile.png" });
+await b.close();

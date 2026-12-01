@@ -1,0 +1,58 @@
+{
+  "name": "MarketPulse — Forex, Crypto & Commodities",
+  "short_name": "MarketPulse",
+  "description": "TradingView-inspired technical analysis terminal for Forex, Cryptocurrency and Commodities. EMA-first indicators, drawing tools, alerts, backtesting and paper trading.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#070b13",
+  "theme_color": "#0b1220",
+  "categories": ["finance", "productivity", "business"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-384.png",
+      "sizes": "384x384",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Open chart",
+      "short_name": "Chart",
+      "url": "/",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Market screener",
+      "short_name": "Screener",
+      "url": "/screener"
+    },
+    {
+      "name": "Paper trading",
+      "short_name": "Paper",
+      "url": "/paper"
+    }
+  ]
+}

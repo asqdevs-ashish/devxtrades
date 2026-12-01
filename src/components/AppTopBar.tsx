@@ -1,0 +1,164 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useState } from "react";
+import { useAppStore } from "@/store/useAppStore";
+import { useStatus } from "@/hooks/useStatus";
+import { useOnlineStatus } from "@/hooks/useQuotes";
+import { SymbolSearch } from "./SymbolSearch";
+import { Btn, StatusBadge } from "./ui";
+import { Icon } from "./icons";
+import { InstallButton } from "./PwaManager";
+
+const NAV = [
+  { href: "/", label: "Chart" },
+  { href: "/markets", label: "Markets" },
+  { href: "/screener", label: "Screener" },
+  { href: "/alerts", label: "Alerts" },
+  { href: "/paper", label: "Paper" },
+  { href: "/backtest", label: "Backtest" },
+  { href: "/journal", label: "Journal" },
+  { href: "/calendar", label: "Calendar" },
+  { href: "/status", label: "Status" },
+];
+
+export function AppTopBar() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const setSlot = useAppStore((s) => s.setSlot);
+  const setActiveSlot = useAppStore((s) => s.setActiveSlot);
+  const { status } = useStatus();
+  const online = useOnlineStatus();
+  const [showSearch, setShowSearch] = useState(false);
+  const [showMenu, setShowMenu] = useState(false);
+
+  const liveProviders = status?.providers.filter((p) => p.configured && p.provider !== "demo") ?? [];
+  const binanceLive = status?.providers.find((p) => p.provider === "binance")?.configured;
+
+  return (
+    <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-elev)] px-2 sm:px-3">
+      <Link href="/" className="flex shrink-0 items-center gap-1.5">
+        <span
+          className="flex h-6 w-6 items-center justify-center rounded"
+          style={{ background: "linear-gradient(135deg,#0ea5e9,#22c55e)" }}
+        >
+          <span className="text-[12px] font-black text-[#04121d]">M</span>
+        </span>
+        <span className="hidden text-[13px] font-semibold tracking-tight sm:inline">MarketPulse</span>
+      </Link>
+
+      <nav className="mask-fade hidden items-center gap-0.5 overflow-x-auto md:flex">
+        {NAV.map((item) => {
+          const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={`rounded px-2 py-1 text-[12px] ${active ? "bg-[var(--chip)] text-[var(--accent)]" : "text-[var(--text-dim)] hover:text-[var(--text)]"}`}
+            >
+              {item.label}
+            </Link>
+          );
+        })}
+      </nav>
+
+      <button className="btn ml-1 hidden lg:inline-flex" onClick={() => setShowSearch(true)}>
+        <Icon name="search" size={13} />
+        <span className="text-[var(--text-muted)]">Search instrument</span>
+        <kbd className="rounded border border-[var(--border)] px-1 text-[9px] text-[var(--text-muted)]">/</kbd>
+      </button>
+
+      <div className="ml-auto flex items-center gap-1.5">
+        {!online ? (
+          <StatusBadge status="disconnected" />
+        ) : settings.dataMode === "demo" ? (
+          <span className="chip" style={{ color: "#a78bfa", background: "rgba(167,139,250,0.14)" }}>
+            DEMO
+          </span>
+        ) : binanceLive ? (
+          <span className="hidden items-center gap-1.5 sm:flex">
+            <StatusBadge status="live" />
+            <span className="text-[10px] text-[var(--text-muted)]">{liveProviders.length} provider(s)</span>
+          </span>
+        ) : (
+          <StatusBadge status="not_configured" />
+        )}
+
+        <div className="flex overflow-hidden rounded border border-[var(--border)]">
+          <button
+            className={`px-2 py-1 text-[11px] ${settings.dataMode === "live" ? "bg-[var(--chip)] text-[var(--text)]" : "text-[var(--text-muted)]"}`}
+            onClick={() => updateSettings({ dataMode: "live" })}
+            title="Use configured live providers only"
+          >
+            LIVE
+          </button>
+          <button
+            className={`px-2 py-1 text-[11px] ${settings.dataMode === "demo" ? "bg-[var(--chip)] text-[#a78bfa]" : "text-[var(--text-muted)]"}`}
+            onClick={() => updateSettings({ dataMode: "demo" })}
+            title="Simulated data, clearly labelled"
+          >
+            DEMO
+          </button>
+        </div>
+
+        <InstallButton />
+        <button
+          className="tool-grid-btn"
+          onClick={() => updateSettings({ theme: settings.theme === "dark" ? "light" : "dark" })}
+          title="Toggle theme"
+          aria-label="Toggle theme"
+        >
+          <Icon name={settings.theme === "dark" ? "sun" : "moon"} size={15} />
+        </button>
+        <button className="tool-grid-btn md:hidden" onClick={() => setShowMenu(true)} aria-label="Menu">
+          <Icon name="menu" size={16} />
+        </button>
+      </div>
+
+      <SymbolSearch
+        open={showSearch}
+        onClose={() => setShowSearch(false)}
+        onSelect={(inst) => {
+          setSlot(0, { instrumentId: inst.id });
+          setActiveSlot(0);
+          if (pathname !== "/") router.push("/");
+        }}
+      />
+
+      {showMenu ? (
+        <div className="sheet md:hidden" onClick={(e) => e.target === e.currentTarget && setShowMenu(false)}>
+          <div className="sheet-inner">
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
+              <h2 className="text-[13px] font-semibold">Navigate</h2>
+              <button className="tool-grid-btn" onClick={() => setShowMenu(false)} aria-label="Close">
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 p-3">
+              {NAV.map((item) => (
+                <button
+                  key={item.href}
+                  className="btn justify-start py-2"
+                  onClick={() => {
+                    router.push(item.href);
+                    setShowMenu(false);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className="border-t border-[var(--border)] p-3">
+              <Btn className="w-full" onClick={() => setShowSearch(true)}>
+                <Icon name="search" size={13} /> Search instrument
+              </Btn>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </header>
+  );
+}

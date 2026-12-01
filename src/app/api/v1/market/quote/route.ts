@@ -1,0 +1,23 @@
+import { defaultDataMode, fetchQuoteFor, type DataMode } from "@/lib/providers";
+import { cached } from "@/lib/providers/cache";
+import { fail, ok } from "@/lib/api/respond";
+import type { NextRequest } from "next/server";
+
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  const instruments = (searchParams.get("instruments") ?? searchParams.get("instrument") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const mode = (searchParams.get("mode") as DataMode) || defaultDataMode();
+  if (!instruments.length) return fail(400, "MISSING_INSTRUMENT", "Provide `instrument` or `instruments`");
+  if (instruments.length > 40) return fail(400, "TOO_MANY", "Maximum 40 instruments per quote request");
+  if (mode !== "live" && mode !== "demo") return fail(400, "BAD_MODE", "mode must be live or demo");
+
+  const quotes = await Promise.all(
+    instruments.map((id) =>
+      cached(`${mode}:quote:${id}`, 3_000, () => fetchQuoteFor(id, mode)),
+    ),
+  );
+  return ok({ receivedAt: Date.now(), quotes });
+}
