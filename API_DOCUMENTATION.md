@@ -1,208 +1,57 @@
-# API documentation
+# API documentation (local)
 
-Base path: `/api/v1` · all responses `Cache-Control: no-store` · all timestamps UTC epoch milliseconds.
-
-Errors use a single envelope:
-
-```json
-{ "error": { "code": "MISSING_INSTRUMENT", "message": "Query parameter `instrument` is required" } }
-```
-
-A machine-readable description lives in [`public/openapi.yaml`](./public/openapi.yaml).
-
----
-
-## Instruments
-
-### `GET /api/v1/instruments`
-
-| Query | Type | Notes |
-|---|---|---|
-| `assetClass` | `forex \| crypto \| commodity` | optional filter |
-| `q` | string | symbol/name/provider search |
-| `available` | `true` | only instruments whose provider is configured (or any in demo mode) |
-
-```json
-{
-  "count": 18,
-  "instruments": [
-    {
-      "id": "forex:EUR_USD",
-      "symbol": "EUR/USD",
-      "name": "Euro / US Dollar",
-      "assetClass": "forex",
-      "exchange": null,
-      "base": "EUR",
-      "quote": "USD",
-      "pricePrecision": 5,
-      "tickSize": 0.00001,
-      "pipSize": 0.0001,
-      "contractSize": 100000,
-      "category": "major",
-      "sources": [
-        { "provider": "oanda", "symbol": "EUR_USD", "kind": "cfd" },
-        { "provider": "twelvedata", "symbol": "EUR/USD", "kind": "reference" }
-      ],
-      "keyless": false,
-      "note": "Requires OANDA or Twelve Data credentials. OANDA prices are broker quotes, not interbank feeds."
-    }
-  ]
-}
-```
-
-### `GET /api/v1/instruments/:id`
-
-Returns the instrument plus per-source configuration state. `404 NOT_FOUND` for unknown ids.
-
----
+Base path `/api/v1` on `http://localhost:3000`. JSON, `Cache-Control: no-store`, timestamps = UTC epoch ms.
+Errors: `{ "error": { "code": "…", "message": "…" } }`. Mutating routes (PUT/POST/DELETE) reject cross-site
+requests (`403 CROSS_SITE`). Single-user local API — no authentication; do not expose to the internet.
 
 ## Market data
 
-### `GET /api/v1/market/candles`
-
-| Query | Required | Default |
+| Method & path | Query / body | Returns |
 |---|---|---|
-| `instrument` | yes | — |
-| `timeframe` | no | `1h` |
-| `limit` | no | `500` (10–1000) |
-| `mode` | no | server `DATA_MODE` |
+| `GET /instruments` | `assetClass`, `q`, `available=true` | instrument catalogue |
+| `GET /instruments/{id}` | — | instrument + sources with readiness |
+| `GET /market/candles` | `instrument` (req), `timeframe` (default 1h), `limit` 10–1000, `mode` live\|demo, `provider` (preferred source), `endTime` | `CandleSeries`: candles + provenance (`provider`, `providerSymbol`, `exchange`, `exchangeTs`, `receivedAt`, `status`, `live`, `sourceKind`, `sourceLabel`, `alternatives[]`, `supportedTimeframes[]`, `fallbackFrom`, `volumeNote`, `note`) |
+| `GET /market/quote` | `instruments` (comma list ≤ 40) or `instrument`, `mode`, `provider` (single instrument only) | `{ quotes: Quote[] }` incl. bid/ask, 24h stats, funding/OI for perpetuals |
+| `GET /market/depth` | `instrument`, `limit` | order book (Binance / OANDA) |
+| `GET /market/status` | — | providers (configured, missing, realtime, timeframes, usage), sessions, database path, alert worker, Web Push |
+| `GET /market/sources` | — | live probes per provider |
+| `GET /calendar` | `from`, `to` | Twelve Data calendar or `not_configured` |
 
-```json
-{
-  "instrumentId": "crypto:binance:BTCUSDT",
-  "provider": "binance",
-  "providerSymbol": "BTCUSDT",
-  "exchange": "Binance",
-  "exchangeTs": 1795821672000,
-  "receivedAt": 1795821672431,
-  "status": "live",
-  "live": true,
-  "timeframe": "15m",
-  "candles": [{ "t": 1795821300000, "o": 59824.01, "h": 59843.96, "l": 59768.24, "c": 59785.53, "v": 19.84 }],
-  "note": null
-}
-```
+`status` values: `live`, `delayed`, `historical`, `stale`, `demo`, `not_configured`, `rate_limited`,
+`disconnected`, `error`.
 
-When no provider is configured the endpoint still returns `200` with `status: "not_configured"`,
-an empty `candles` array and a `note` listing the missing env vars. The UI renders that as a banner, not as data.
+## Settings → providers
 
-### `GET /api/v1/market/quote`
+| Method & path | Body | Notes |
+|---|---|---|
+| `GET /settings/providers` | — | catalogue + `state` (enabled, environment, configured, missing, `storedFields` masked hints, last test, last success) + `usage`. **Never returns secrets.** |
+| `PUT /settings/providers/{id}` | `{ enabled?, environment?, credentials?: { field: value } }` | Empty fields keep the stored value. Encrypted at rest. |
+| `DELETE /settings/providers/{id}` | — | Removes config, credentials and cached candles |
+| `POST /settings/providers/{id}/test` | optional `{ credentials, environment }` | Real network test; with a body it tests the typed values **without saving** |
 
-`instrument` or `instruments` (comma separated, max 40). Optionally `mode`.
+Provider ids: `binance`, `binance-futures`, `binance-coinm`, `coinbase`, `kraken`, `oanda`, `twelvedata`,
+`alphavantage`, `frankfurter`.
 
-```json
-{
-  "receivedAt": 1795821672431,
-  "quotes": [
-    {
-      "instrumentId": "crypto:binance:BTCUSDT",
-      "provider": "binance",
-      "providerSymbol": "BTCUSDT",
-      "exchange": "Binance",
-      "exchangeTs": 1795821672000,
-      "receivedAt": 1795821672431,
-      "status": "live",
-      "live": true,
-      "price": 59799.38,
-      "bid": 59799.38,
-      "ask": 59799.39,
-      "changePct24h": -1.43,
-      "high24h": 62139.1,
-      "low24h": 58728.7,
-      "volume24h": 12814.2,
-      "fundingRate": null,
-      "nextFundingTime": null,
-      "openInterest": null
-    }
-  ]
-}
-```
+## Workspace & data
 
-Binance Futures adds `fundingRate`, `nextFundingTime` and `openInterest`.
-
-### `GET /api/v1/market/depth`
-
-`instrument`, `limit` (5–100), `mode`. Returns `{ bids[], asks[], exchangeTs, receivedAt, provider }`.
-Returns empty arrays when the provider exposes no depth (Twelve Data, demo).
-
-### `GET /api/v1/market/status`
-
-Server time, data mode, forex session state, per-provider capability matrix, missing env vars and the
-redistribution warning. Never contains secrets.
-
-```json
-{
-  "serverTime": 1795821646365,
-  "dataMode": "live",
-  "forexOpen": false,
-  "sessions": ["Sydney"],
-  "providers": [
-    {
-      "provider": "binance",
-      "label": "Binance Spot",
-      "configured": true,
-      "missing": [],
-      "requiresCredentials": false,
-      "realtime": "websocket",
-      "historical": ["1m", "5m", "15m", "1h", "4h", "1D"],
-      "assetClasses": ["crypto"],
-      "depth": true,
-      "redistributionVerified": false,
-      "docsUrl": "https://github.com/binance/binance-spot-api-docs"
-    }
-  ],
-  "redistribution": { "verified": false, "note": "…" }
-}
-```
-
-### `GET /api/v1/market/sources`
-
-Audit endpoint used by the UI to prove provenance for the active chart.
-
-```
-GET /api/v1/market/sources?instrument=crypto:binance:BTCUSDT&timeframe=1h
-```
-
-Returns provider, symbol, exchange, timestamps, `status`, `live`, `sampleCount`, `lastCandle`, `note`.
-
----
-
-## Economic calendar
-
-### `GET /api/v1/calendar?from=YYYY-MM-DD&to=YYYY-MM-DD`
-
-- Unconfigured: `{ status: "not_configured", events: [], missing: [...], note }`.
-- Configured: `{ status: "ok" | "empty" | "error", events: [{ date, country, event, importance, actual, forecast, previous }] }`.
-
-No events are ever synthesised.
-
----
-
-## WebSocket
-
-There is **no application WebSocket gateway** in this build. The browser subscribes directly to Binance
-public combined streams:
-
-```
-wss://stream.binance.com:9443/stream?streams=btcusdt@kline_15m/btcusdt@bookTicker
-wss://fstream.binance.com/stream?streams=btcusdt@kline_15m/btcusdt@bookTicker
-```
-
-Client handling (`src/lib/client/binanceStream.ts`): auto-reconnect with exponential backoff + jitter,
-45s stale watchdog, 21-hour connection rotation, duplicate/late bar patching by open time.
-
----
-
-## Client-side modules (not HTTP)
-
-| Module | Purpose |
+| Method & path | Notes |
 |---|---|
-| `lib/indicators` | indicator mathematics + registry |
-| `lib/chart` | canvas rendering, converters, drawing model |
-| `lib/backtest` | strategy execution and metrics |
-| `lib/alerts` | condition evaluation |
-| `lib/screener` | snapshot building + template matching |
-| `lib/paper` | virtual account engine |
-| `lib/risk` | pip value, position size, R:R, trade costs |
+| `GET /state` | `{ version, state: { settings, slots, watchlists, drawings, indicators, … }, updatedAt }` |
+| `PUT /state` | `{ version, state }` — slice-diffed write (≤ 25 MB) |
+| `GET /data/backup` · `POST /data/backup` | list / create backup in `data/backups` |
+| `POST /data/restore` | `{ file, confirm: "RESTORE" }` — safety backup first |
+| `GET /data/export` | JSON download (no credentials) |
+| `POST /data/import` | export JSON — safety backup first |
+| `POST /data/reset` | `{ confirm: "RESET", includeCredentials?: boolean }` — safety backup first |
 
-These are pure TypeScript and covered by the Vitest suite.
+## Alerts & push
+
+| Method & path | Notes |
+|---|---|
+| `GET /alerts/events?since=ms` | server-fired events, worker status, per-alert runtime |
+| `GET /alerts/worker` · `POST /alerts/worker` | status · run one evaluation cycle now |
+| `GET /push` | `{ configured, publicKey, subscriptions }` |
+| `POST /push` | `{ subscription?, test?: true }` |
+| `DELETE /push` | `{ endpoint }` |
+
+`public/openapi.yaml` documents the original market endpoints; this file is the authoritative list.

@@ -1,112 +1,75 @@
 # Testing report
 
-All results below were produced by running the commands in this repository on Windows 11 (Node 24.22,
-Git Bash), against the **production build** served by `next start` on port 3210, on 2026-11-28.
+Run on **2026-12-01**, Windows 11, Node 24.22.0, npm 11.19.1, from `E:\trade-a2`. All numbers below are from the
+final run of this session; nothing was suppressed or skipped to get a green result (skips are per-device guards,
+listed below).
 
 ## 1. Summary
 
 | Check | Command | Result |
 |---|---|---|
-| TypeScript strict | `npx tsc --noEmit` | ✅ clean (0 errors) |
-| ESLint | `npm run lint` | ✅ clean (0 errors, 0 warnings) |
-| Production build | `npm run build` | ✅ compiled, 19 routes (10 static, 9 API) |
-| Unit tests | `npx vitest run` | ✅ 4 files, **37/37 tests passed** |
-| E2E (production build) | `BASE_URL=http://localhost:3210 npx playwright test` | ✅ **14 passed, 6 skipped, 0 failed** (20 tests, desktop + mobile projects, 41.8s) |
-| Live provider probes | `curl` against `/api/v1/...` | ✅ Binance live, Coinbase/Kraken live (manual), forex correctly `not_configured` |
-| PWA primitives | Playwright test | ✅ manifest 200, mime `application/manifest+json`, all icons 200, SW scope `/` |
-| Offline behaviour | Playwright test | ✅ banner appears, cold offline reload still renders shell, banner clears on reconnect |
-| Visual review | Playwright screenshots | ✅ desktop + mobile inspected; volume profile POC/VAH/VAL rendered |
+| TypeScript (strict) | `npm run typecheck` | ✅ 0 errors |
+| ESLint | `npm run lint` | ✅ 0 errors, 0 warnings |
+| Unit tests | `npm test` | ✅ **10 files, 93/93 passed** |
+| Production build | `npm run build` | ✅ compiled, 33 routes, no warnings |
+| E2E (production build, isolated `data/e2e-test.db`) | `npm run test:e2e` | ✅ **27 passed, 0 failed, 17 skipped** (desktop 1440×900 + Pixel 7) in 2.1 min |
+| Live provider probes | API + WebSocket probes (see §4) | ✅ keyless providers live; key providers BLOCKED on keys |
 
-### Skipped tests (intentional, not failures)
+## 2. Unit tests (93)
 
-6 skips come from viewport-specific `test.skip` guards:
+| File | Covers |
+|---|---|
+| `src/lib/indicators/math.test.ts` (17) | SMA, EMA, WMA, RMA, RSI bounds, ATR, Bollinger, ADX trend, Supertrend, VWAP, aggregation |
+| `src/lib/indicators/reference.test.ts` (12) | **StockCharts EMA(10) worked example (±0.01)**; EMA 9/20/50/100/200 vs independent oracle on a fixed 600-bar series (1e-9); forming-bar update changes only the last value; EMA stack on uptrend; **StockCharts Wilder RSI(14): 70.53, 66.32, 66.55, 69.41, 66.36, 57.97 (±0.01)**; MACD = EMA12−EMA26, hist = MACD−signal; value area / HVN / LVN; zero-volume profile |
+| `src/lib/market/market.test.ts` | timeframe planner (no fake 45m/3h, futures no 1s, exact divisors only, EOD sources), Monday/1st buckets, 45m aggregation OHLCV, live 5s aggregation without double-counted volume, stream descriptors (incl. USD-M split routes, COIN-M volume field), catalogue rules (3 markets only, exchange separation, labelled sources, unique ids) |
+| `src/lib/chart/drawings.test.ts` | all mandatory tool types exist, click counts, position maths (EUR/USD 50/150 pips → 0.20 lots, ±100/300), crypto units, zero-stop guard, regression |
+| `src/lib/alerts/alerts.test.ts` | crosses above/below fire only on the crossing bar, level conditions, EMA 9 × EMA 20 crossover, cooldown/expiry/disabled |
+| `src/lib/providers/providers.test.ts` | Alpha Vantage FX_DAILY parser, single-value commodity series with missing `.`, price-keyed rows |
+| `src/server/server.test.ts` | AES-GCM round-trip / fresh IV / wrong key / tamper detection / hints / missing key; credential store (ciphertext only, masked hints, keep-on-empty, environment validation, restart persistence, unsaved test values never written, disable keyless); Twelve Data 9th request/min refused; Alpha Vantage 26th/day refused; state slice diffing, alert table sync; backup → change → restore; export excludes credentials |
+| `src/lib/backtest/backtest.test.ts` (6), `src/lib/paper/paper.test.ts`, `src/lib/risk/risk.test.ts` | pre-existing suites, still green |
 
-- mobile project skips: timeframe-change persistence, drawing persistence, paper order, alert creation, screener
-  (these interactions are desktop-toolbar driven; mobile equivalents are covered by the mobile-navigation test);
-- desktop project skips: the mobile watchlist-sheet test.
+## 3. End-to-end tests (Playwright, production build)
 
-## 2. Unit test coverage (37 tests)
+| Spec | Test | Desktop | Mobile |
+|---|---|---|---|
+| workspace | live Binance chart paints, LIVE badge, source label, no console errors | ✅ | ✅ |
+| workspace | timeframe change persisted to SQLite | ✅ | skip |
+| workspace | ECB (USD/INR) disables intraday timeframes, shows HISTORICAL | ✅ | skip |
+| workspace | H-line + rectangle + trendline + fib saved → **localStorage wiped → restored from SQLite** | ✅ | skip |
+| workspace | Gann fan + pitchfork + long position, **undo removes one, redo restores** | ✅ | skip |
+| workspace | indicator dialog adds EMA 200 | ✅ | ✅ |
+| workspace | mobile watchlist sheet + drawing sheet (pitchfork listed) | skip | ✅ |
+| workspace | screener EMA 9 > EMA 20 on live data | ✅ | skip |
+| pwa-and-trading | manifest name DEVXTRADES, maskable icon, all icons 200, title, SW active | ✅ | ✅ |
+| pwa-and-trading | offline banner, offline reload renders workspace, banner clears on reconnect | ✅ | ✅ |
+| pwa-and-trading | paper order persisted in SQLite | ✅ | skip |
+| pwa-and-trading | alert reaches SQLite, worker active, manual cycle evaluates it | ✅ | skip |
+| settings-and-layout | Binance Test connection hits real API; OANDA shows NOT CONFIGURED | ✅ | skip |
+| settings-and-layout | save fake Alpha Vantage key → masked `••••7777`, not in API output, survives reload, Remove works | ✅ | skip |
+| settings-and-layout | cross-site PUT rejected (403) | ✅ | ✅ |
+| settings-and-layout | backup created from Data tab | ✅ | skip |
+| settings-and-layout | no horizontal overflow + screenshots for chart & settings at **1920×1080, 1366×768, 1280×720, 768×1024, 390×844, 360×800** | ✅ (6) | skip |
 
-| File | Tests | What is asserted |
-|---|---|---|
-| `src/lib/indicators/math.test.ts` | 17 | EMA reference values and seeding, SMA/WMA/HMA/RMA/DEMA/TEMA, RSI, MACD, ATR, Supertrend, ADX, StDev, VWAP, volume profile (POC/VAH/VAL), causal alignment (no future reads) |
-| `src/lib/risk/risk.test.ts` | 9 | pip size/value for JPY and non-JPY pairs, lot sizing, risk amount, R:R, stop/target distances, trade costs |
-| `src/lib/backtest/backtest.test.ts` | 6 | next-bar-open fill, no look-ahead, stop-first when both touched, fees/slippage applied, trailing stop, metric maths |
-| `src/lib/paper/paper.test.ts` | 5 | market/limit/stop fills, SL/TP exits, fees, equity and realized P&L |
+Screenshots: `test-results/screens/*.png` (regenerated on every run).
 
-Run:
+## 4. Live provider verification (2026-12-01, this PC)
 
-```powershell
-npx vitest run
-# or
-npm test
-```
+| Provider | Result |
+|---|---|
+| Binance spot | REST 1s/1m/45m(agg)/3h(agg); WS kline_1s + bookTicker ✅ |
+| Binance USD-M | REST klines, 45m (agg), funding, OI, bid/ask ✅; WS `/market` klines + `/public` book ticker ✅; legacy `/stream` no longer sends klines (fixed) |
+| Binance COIN-M | REST 1h, quote with funding/OI ✅; WS `dstream` ✅ |
+| Coinbase | candles 4h (agg from 1h) ✅, quote bid/ask ✅, 1s correctly refused |
+| Kraken | 1h/4h/6h(agg)/1D ✅ (one transient network error on first try, succeeded on retry) |
+| Frankfurter | EUR/USD, GBP/JPY weekly, USD/INR ✅ (HISTORICAL) |
+| Twelve Data | fake key → "Provider rejected the credentials" ✅ (real key not available) |
+| OANDA | host reachable, 401 without token ✅ (practice account not available) |
+| Alpha Vantage | demo key limitation confirmed; real key not available — **not live-verified** |
 
-## 3. E2E coverage (Playwright)
+## 5. Not covered by automation
 
-`e2e/marketpulse.spec.ts`
-
-1. chart renders with live candles and no console errors (waits for `EM` legend + canvas paint);
-2. timeframe change is applied and persisted (desktop only);
-3. horizontal line **and** rectangle drawing persists across reload (desktop only);
-4. indicator manager adds an EMA instance;
-5. mobile navigation exposes the watchlist sheet (mobile only);
-6. screener runs against live crypto data (desktop only).
-
-`e2e/pwa-and-trading.spec.ts`
-
-7. manifest, icons and service worker are installable primitives;
-8. offline banner appears, shell survives a cold reload offline, banner clears on `online`;
-9. paper market order creates a position (desktop only);
-10. alert creation is persisted (desktop only).
-
-Run against a running server:
-
-```powershell
-npm run build; npm start          # terminal 1
-$env:BASE_URL="http://localhost:3000"; npm run test:e2e   # terminal 2
-```
-
-Without `BASE_URL`, `playwright.config.ts` starts its own server on port **3211**. Do not run it while another
-dev server holds the same `.next` directory — use `BASE_URL` in that case.
-
-## 4. Market data verification performed manually
-
-Executed against the production server:
-
-```text
-GET /api/v1/market/candles?instrument=crypto:binance:BTCUSDT&timeframe=15m&limit=3
-→ provider "binance", status "live", live true, exchangeTs present, 3 candles
-
-GET /api/v1/market/candles?instrument=forex:EUR_USD&limit=3
-→ provider "oanda", status "not_configured", live false, candles [], note lists the exact missing env vars
-
-GET /api/v1/market/quote?instruments=crypto:binance:ETHUSDT,crypto:kraken:XBTUSD
-→ both quotes returned with separate provider/providerSymbol identities
-```
-
-Coinbase (`crypto:coinbase:BTC-USD`), Kraken and Binance Futures were also probed during development and
-returned live data; Kraken intermittently returns `status: "error"` under parallel bursts and recovers.
-
-**Not verified:** OANDA and Twelve Data paths with real credentials (no keys available in this environment).
-Their code paths were exercised for the `not_configured` state and the request shape, not against a live account.
-
-## 5. What was **not** tested
-
-- No automated integration suite for provider adapters (manual `curl` only), no recorded HTTP fixtures.
-- No database/Redis/queue tests — those components do not exist in this build.
-- No push-notification delivery test (no server sender).
-- No load/performance benchmarks. Chart smoothness was reviewed visually, not measured.
-- No Safari/iOS device run. Desktop Chrome and a 390×844 mobile Chrome emulation were used.
-- No multi-user/auth tests (no auth layer).
-
-## 6. Dependency audit
-
-`npm audit` is not part of CI here. Run it before deployment:
-
-```powershell
-npm audit --omit=dev
-```
-
-Any remaining advisory should be evaluated against the actual usage (the app uses no DB drivers or auth
-libraries).
+- Real OANDA / Twelve Data / Alpha Vantage accounts (no keys) — use Settings → Test connection.
+- Web Push delivery to a real notification centre (needs `npm run vapid` + permission prompt).
+- Physical phones/tablets (emulated only).
+- Every one of the 47 drawing tools individually (7 representative tools in E2E, catalogue + maths unit-tested,
+  others checked visually during development).

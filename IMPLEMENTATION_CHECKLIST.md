@@ -1,204 +1,74 @@
 # Implementation checklist
 
-Honest per-feature ledger. `✓` implemented and exercised · `~` partial (details) · `–` not implemented.
+Status: **VERIFIED** = covered by an automated test or a live request on 2026-12-01 · **DONE** = implemented and
+manually exercised · **PARTIAL** · **NOT DONE** · **BLOCKED** (external: key/plan/region).
 
-## Markets
+## Infrastructure & branding
 
-| Requirement | Status | Notes |
+| Item | Status | Evidence |
 |---|---|---|
-| Forex majors/minors/exotics | ✓ | 18 pairs, pip metadata, sessions |
-| Crypto spot | ✓ | Binance, Coinbase, Kraken kept as separate instruments |
-| Crypto perpetual futures | ✓ | Binance USDⓈ-M; funding + open interest in quotes |
-| Commodities (metals/energy/agri) | ✓ | 16 spot/CFD reference instruments; **no futures contracts** |
-| Separate identity per exchange/instrument | ✓ | `crypto:binance:BTCUSDT` ≠ `crypto:coinbase:BTC-USD` |
-| Stocks/ETF/options/IPO | – | deliberately absent |
+| DEVXTRADES rebrand (title, wordmark, icon, favicon, manifest, PWA icons, SW, loading/offline screens, docs) | VERIFIED | E2E manifest/title test; icons regenerated (`scripts/build-icons.mjs`) |
+| Docker / Compose / Caddy / Redis / Postgres removed | DONE | files deleted; `.env.example` cleaned |
+| SQLite `data/devxtrades.db` via `node:sqlite`, migrations | VERIFIED | `server.test.ts`, `npm run db:migrate` |
+| AES-256-GCM credential encryption, key in `.env.local` | VERIFIED | `server.test.ts` (round-trip, tamper, wrong key) |
+| `npm install && npm run dev` only | VERIFIED | `predev` setup script creates env + data dir |
+| `db:migrate`, `db:backup`, `vapid`, `typecheck`, `lint`, `test`, `test:e2e`, `build`, `start` | VERIFIED | all run in this session |
+| PowerShell helper `devxtrades.ps1` | DONE | |
 
-## Market data
+## Data providers
 
-| Requirement | Status | Notes |
+| Item | Status | Evidence |
 |---|---|---|
-| Binance REST (candles, quote, depth, exchangeInfo) | ✓ | live verified |
-| Binance WebSocket (kline, bookTicker) | ✓ | browser stream, reconnect, stale watchdog, 21h rotation |
-| Binance Futures adapter | ✓ | public REST + stream |
-| Coinbase adapter | ~ | REST only, polled; no WebSocket candles |
-| Kraken adapter | ~ | REST only, polled |
-| OANDA adapter | ✓ (code) / BLOCKED (key) | 18 FX + commodity CFDs |
-| Twelve Data adapter | ✓ (code) / BLOCKED (key) | FX, commodities, calendar |
-| DhanHQ MCX | – | placeholder env vars only |
-| Provenance on every response | ✓ | provider, symbol, exchange, exchangeTs, receivedAt, status, live |
-| Demo mode, clearly badged, never mixed | ✓ | deterministic, `status:"demo"`, `live:false` |
-| Stale detection | ~ | UI derives stale from age; no persisted feed-health history |
-| Historical candle gap reconciliation | – | no server store to reconcile against |
+| Binance spot REST + WS (klines incl. 1s, book ticker, depth) | VERIFIED | live API + WS probes, E2E |
+| Binance USDⓈ-M (split `/market` + `/public` WS routes, funding, OI, bid/ask) | VERIFIED | live probes; fix for Binance route change |
+| Binance COIN-M (new) | VERIFIED | live REST + WS |
+| Coinbase, Kraken REST | VERIFIED | live candles/quotes, aggregated 4h/6h |
+| Frankfurter ECB (new, keyless FX daily) | VERIFIED | live candles/quotes (incl. USD/INR) |
+| Alpha Vantage (new: FX EOD, gold/silver, EIA energy, monthly agri) | PARTIAL → BLOCKED | parsers unit-tested; live test needs your free key |
+| OANDA practice (token + account ID + environment, test lists metals/commodities) | BLOCKED | needs account; 401 path verified |
+| Twelve Data Basic (budget 8/min + 800/day, plan-aware errors) | BLOCKED | budget unit-tested; rejected-key path verified live |
+| Provider resolver: preferred source, fallback banner, alternatives, supported timeframes | VERIFIED | E2E (ECB timeframe gating), API |
+| Status labels LIVE/DELAYED/HISTORICAL/STALE/DEMO/NOT CONFIGURED/RATE LIMITED/DISCONNECTED | DONE | status mapping + badges |
+| Free-tier budgets persisted in SQLite | VERIFIED | `server.test.ts` |
+| Settings → Data Providers (cards, masked inputs, test unsaved values, save, remove, freshness, usage) | VERIFIED | E2E settings spec |
+| Credentials never returned to browser | VERIFIED | unit + E2E |
+| Cross-site write protection | VERIFIED | E2E + live curl |
 
-## Charting
+## Chart, indicators, drawings
 
-| Requirement | Status |
-|---|---|
-| Candles, hollow candles, OHLC bars | ✓ |
-| Line, area, baseline | ✓ |
-| Heikin Ashi | ✓ (derived, flagged) |
-| Renko | ✓ (derived, flagged non-executable) |
-| Range bars, line break | ✓ (derived, flagged) |
-| Kagi, Point & Figure | – |
-| Zoom / pan / crosshair / auto-scale / resize | ✓ |
-| Linear / log / percent scale | ✓ |
-| Volume pane + separate indicator panes | ✓ |
-| Session overlay + session high/low marks | ✓ |
-| Volume profile (POC / VAH / VAL) | ✓ visible range only; fixed-range and session profiles – |
-| Chart screenshot (PNG) | ✓ |
-| Fullscreen | ✓ |
-| Timezone selection | ~ | times render in the browser timezone; no explicit selector |
-| Save/load chart settings | ✓ | persisted per slot in localStorage |
-| Named chart templates | – |
-| 1 / 2 / 4 chart layouts, synced crosshair | ✓ |
-| Timeframe synchronization | ✓ via "Sync interval" toggle |
-| Seconds timeframes | ~ 1s native where provider supports; 5/15/30s aggregated from 1m |
-| Infinite scroll-back | ✓ within provider page limit; no server archive |
+| Item | Status | Evidence |
+|---|---|---|
+| Existing canvas engine preserved; all chart types | DONE | |
+| Timeframe correctness (no fake 45m/3h/5s; exact aggregation; Monday weekly buckets) | VERIFIED | `market.test.ts`, live API |
+| Live aggregation for non-native timeframes | VERIFIED | `market.test.ts` |
+| Timeframes disabled when unsupported by source | VERIFIED | E2E |
+| 1/2/4 layouts, sync crosshair/interval, fullscreen, PNG, CSV export | DONE | |
+| Bar replay (no look-ahead) | DONE | browser check |
+| EMA 9/20/50/100/200 defaults, custom length, templates | VERIFIED | reference tests, E2E add EMA |
+| RSI / ADX / HV seeding bug fixed (Wilder) | VERIFIED | StockCharts RSI values to 0.01 |
+| 41 indicators | DONE (EMA/RSI/MACD/ATR/BB/ADX/ST/VWAP unit-tested) | |
+| Volume profile: standard value area, POC/VAH/VAL, HVN/LVN | VERIFIED | `valueArea` tests |
+| 47 drawing tools (lines, shapes, channels, pitchfork, 7 fib, 3 gann, 4 patterns, annotations, measure, long/short) | VERIFIED (sample) | E2E: H-line, rectangle, trendline, fib, Gann fan, pitchfork, long position |
+| Fib fan + trend-based extension geometry fixed | DONE | |
+| Magnet, lock/hide, object tree, inspector, duplicate | DONE | |
+| Undo/redo (per action) | VERIFIED | E2E |
+| Drawings persist in SQLite across browser wipe | VERIFIED | E2E |
+| Mobile drawing sheet / layout | VERIFIED | E2E mobile + screenshots |
 
-## EMA (primary indicator)
+## Workflow modules
 
-| Requirement | Status |
-|---|---|
-| Default EMA 9/20/50/100/200 | ✓ |
-| Arbitrary lengths | ✓ |
-| Enable/disable per line, colours, widths, dashed | ✓ |
-| Source selection (O/H/L/C/HL2/HLC3/OHLC4) | ✓ |
-| Live + historical recalculation | ✓ (memoised per candle revision) |
-| Multi-timeframe EMA | ~ via multiple chart slots, not in one indicator instance |
-| Crossover signals on chart | ✓ (markers available through strategy/alerts; no arrow study) |
-| EMA crossover alerts | ✓ |
-| EMA in screener | ✓ (stack + cross presets) |
-| EMA in backtester | ✓ |
-| Crosshair EMA values | ✓ legend values follow the hovered bar |
-| Reference-value unit tests | ✓ |
+| Item | Status | Evidence |
+|---|---|---|
+| Watchlists, screener (EMA conditions) | VERIFIED | E2E screener |
+| Server-side alert worker (30 s, crossover fix, cooldown, expiry, edge trigger, history) | VERIFIED | unit + E2E worker cycle |
+| Web Push (VAPID script, subscribe, test) | DONE | needs `npm run vapid` |
+| Paper trading persisted | VERIFIED | E2E |
+| Strategy tester + CSV export + saved reports | DONE | 6 backtest unit tests (existing) |
+| Journal, calendar (plan-dependent), status page | DONE | |
+| Backup / restore / export / import / reset | VERIFIED | `server.test.ts` + E2E backup |
+| PWA install primitives, offline shell, update prompt | VERIFIED | E2E (production build) |
 
-## Indicators
+## Not done (see KNOWN_LIMITATIONS.md)
 
-| Category | Implemented |
-|---|---|
-| Moving averages | EMA, SMA, WMA, VWMA, HMA, RMA, DEMA, TEMA, MA Ribbon |
-| Trend | Supertrend, Ichimoku, ADX/DMI, Aroon, PSAR, Donchian |
-| Momentum | RSI, MACD, Stochastic, Stoch RSI, CCI, ROC, Momentum, Williams %R |
-| Volatility | ATR, Bollinger, Keltner, StDev, Historical Volatility, Average Range |
-| Volume | Volume, VWAP, Anchored VWAP, OBV, MFI, CMF, A/D, Volume Oscillator |
-| Levels | Pivot Points, Fibonacci levels, Previous day/week H/L |
-| Search + category filter in UI | ✓ |
-| Per-indicator params, style, visibility, persistence | ✓ |
-| Alerts on every indicator | ~ price/EMA/SMA/RSI/MACD in the builder; not every study |
-
-## Drawing tools
-
-| Tool | Status |
-|---|---|
-| Horizontal line, vertical line | ✓ |
-| Trendline, ray, extended line, horizontal ray | ✓ |
-| Arrow | ✓ |
-| Rectangle, ellipse, triangle | ✓ |
-| Parallel channel | ✓ |
-| Fib retracement, Fib extension, Fib fan | ✓ |
-| Brush, text, price label, measure | ✓ |
-| Long / short position (entry, SL, TP, R:R, size) | ✓ |
-| Vertical/horizontal segment, circle (separate tool), rotated rectangle | – |
-| Pitchfork, Gann fan/box/square, Fib time zones/channel, Fib arcs | – |
-| Elliott impulse/correction, ABCD, H&S, pattern annotations | – |
-| Polyline, polygon, arc | – |
-| Select / drag / resize / recolour / lock / hide / duplicate / delete | ✓ |
-| Undo / redo | – |
-| Touch + stylus input | ✓ (Pointer Events), pinch zoom |
-| Persistence per instrument+timeframe | ✓ |
-
-## Workspace / UX
-
-| Requirement | Status |
-|---|---|
-| Desktop terminal layout (top bar, left tools, right watchlist, bottom panel) | ✓ |
-| Tablet collapsible sidebars | ✓ (responsive breakpoints) |
-| Mobile bottom nav + bottom sheets for tools/indicators/watchlist | ✓ |
-| Dark + light themes | ✓ |
-| Symbol search (keyboard `/`) | ✓ |
-| Resizable panels | ~ fixed responsive proportions; no drag-resize splitter |
-| Toasts, empty states, error states | ✓ |
-
-## Watchlists, screener, alerts
-
-| Requirement | Status |
-|---|---|
-| Multiple watchlists, rename, delete, reorder | ✓ |
-| Add/remove instruments, favourites | ✓ |
-| Live price, %, favorite, source label | ✓ |
-| Import/export watchlists | – |
-| Forex / crypto / commodity screeners | ✓ single screen with market selector |
-| Filters: price, %, volume, RSI, EMA stack/cross, MACD, ATR | ✓ |
-| Relative volume, exchange, asset class filters | ~ relative volume yes; exchange only via presets |
-| AND/OR custom conditions + saved templates | ✓ |
-| Alerts: price cross/above/below, % change, EMA cross, RSI, MACD, volume spike, ATR | ✓ |
-| Alert cooldown, enable/disable, expiry field, history | ✓ |
-| Drawing-level / trendline breakout alerts | – |
-| Watchlist-wide alerts | – |
-| In-app + browser notifications | ✓ |
-| Web Push / email / webhook | – |
-| Background evaluation while app closed | – |
-
-## Backtesting
-
-| Requirement | Status |
-|---|---|
-| Visual strategy builder (EMA/SMA/RSI/MACD/Supertrend/BB/ATR, cross/compare) | ✓ |
-| Entry/exit long/short, SL/TP, trailing, position sizing | ✓ |
-| Capital, fees, slippage, spread, leverage | ✓ |
-| Next-bar-open fills, no look-ahead, stop-first | ✓ (unit-tested) |
-| Metrics: net/gross, win rate, PF, max DD, Sharpe, Sortino, expectancy, avg trade, long/short, equity curve | ✓ |
-| Daily/monthly performance table | ~ equity curve + per-trade list; no calendar heatmap |
-| Forex pip/lot P&L, swap | – (generic quote-currency P&L) |
-| Crypto funding costs | – |
-| Futures expiry / rollover | – |
-| Background worker execution | – (runs in the route/browser) |
-
-## Paper trading & risk
-
-| Requirement | Status |
-|---|---|
-| Virtual account, balance, reset | ✓ |
-| Market / limit / stop orders, SL/TP | ✓ |
-| Open/closed positions, trade history, realized + unrealized P&L | ✓ |
-| Fees + slippage | ✓ |
-| Equity, drawdown | ✓ |
-| Leverage/margin, liquidation | – |
-| Position size, risk %, R:R, pip value, lot size, contract value calculators | ✓ |
-| Journal with paper-trade import | ✓ |
-| Trade attachments (images/files) | – |
-
-## Calendar / news
-
-| Requirement | Status |
-|---|---|
-| Economic calendar UI + API | ✓ (UI and adapter), data BLOCKED on Twelve Data plan |
-| No invented events | ✓ |
-| Market news | – (no verified provider configured) |
-
-## PWA
-
-| Requirement | Status |
-|---|---|
-| Manifest, name, theme, display standalone, maskable icons | ✓ |
-| Install prompt (Chrome/Edge/Android) | ✓ |
-| iOS home-screen meta + icons | ✓ |
-| Service worker, offline shell, static asset cache | ✓ |
-| Never cache API prices | ✓ (`/api/*` never cached) |
-| Update detection + reload prompt | ✓ |
-| Offline banner, no stale prices presented as live | ✓ (E2E, including cold offline reload) |
-| Push notification handler in SW | ✓ handler only, no server sender |
-| Background sync of local changes | – (no server to sync with) |
-
-## Security / ops
-
-| Requirement | Status |
-|---|---|
-| Secrets server-side only, never bundled | ✓ |
-| Security headers | ✓ |
-| Auth, sessions, RBAC | – |
-| Rate limiting, CSRF, audit logs | – |
-| Dockerfile, compose, Caddy, healthcheck | ✓ |
-| CI pipeline (GitHub Actions) | – |
-| Provider status/monitoring page | ✓ |
-| Automated tests | ✓ (37 unit + 20 e2e scenarios) |
+Chart comparison overlay · candlestick pattern detection · multi-timeframe EMA in one chart · drawing-based alerts
+· news feed · timezone picker UI · forex pip-aware backtest P&L · paper leverage/margin · commodity futures data.

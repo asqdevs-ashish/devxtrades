@@ -1,104 +1,67 @@
 # Known limitations
 
-This file exists so nothing advertised is implied to work when it does not. Every item is a deliberate scope
-decision or a hard external dependency, not a claim of completion.
+Everything listed here is either an external constraint (free-tier data, regional eligibility, licensing) or a
+feature that is not implemented in this build. Nothing below is presented as working in the app.
 
-## 1. Architecture / infrastructure
+## 1. Market data (free-tier reality)
 
-| Requirement | Status | Reality |
-|---|---|---|
-| PostgreSQL / TimescaleDB | **not implemented** | No database. Historical candles are fetched on demand from providers. |
-| Redis cache / streams | **not implemented** | 4s in-process TTL cache only (per server instance). |
-| BullMQ / worker processes | **not implemented** | No background jobs. Backtests and screens run in the browser/route handler. |
-| Server-side WebSocket gateway | **not implemented** | Browser connects directly to Binance public streams. |
-| Auth (users, sessions, isolation) | **not implemented** | Single-operator tool. Do not expose as multi-tenant. |
-| Web Push / email / webhook alerts | **not implemented** | Alerts evaluate client-side every 20s while the app is open. The service worker has a `push` handler ready, but no server sends pushes. |
-| Rate limiting / CSRF / audit logs | **not implemented** | No mutating non-local API exists; all user data is client-side. |
-| OpenAPI-generated validation | spec only | `public/openapi.yaml` documents the surface; handlers validate manually. |
-
-## 2. Charting
-
-| Requirement | Status |
+| Area | Limitation |
 |---|---|
-| Candles, hollow, OHLC bars, line, area, baseline | implemented |
-| Heikin Ashi | implemented (derived series, flagged) |
-| Renko, range bars, line break | implemented (derived, flagged as non-executable) |
-| Kagi, Point & Figure | **not implemented** |
-| Footprint / order-flow | **not implemented** (no trade-by-trade feed) |
-| Fixed-range volume profile | **partial**: visible-range profile with POC/VAH/VAL is implemented; fixed-range anchoring is not |
-| Session volume profile | **not implemented** |
-| Bars pattern / date range / price range tools | **partial**: `measure` covers date+price; bars pattern not implemented |
-| Custom intervals | **partial**: all listed timeframes exist; 5s/15s/30s are aggregated from 1m when the provider lacks them, so they are not truly 5-second data |
-| Undo/redo | **not implemented** (objects can be edited/duplicated/deleted, no history stack) |
-| Chart templates | **partial**: indicators/drawings persist per instrument+timeframe; named templates are not implemented |
+| Commodity **futures** (COMEX/NYMEX/ICE/CBOT) | No free licensed feed exists → no futures contracts, no expiry/rollover/OI for commodities. Spot, CFD and reference series are offered instead and labelled. |
+| Real-time gold/silver/oil/gas/agri | Only via **OANDA practice CFDs** (if OANDA serves your country/division). Without OANDA: Alpha Vantage end-of-day (HISTORICAL). |
+| Twelve Data Basic | Commodities market data is **not** on the free plan; 8 requests/min and 800/day; WebSocket is an 8-symbol trial and is not used. |
+| Alpha Vantage free | 25 requests/day; FX intraday is premium; energy/agri series are single daily or monthly values (no OHLC, no volume). |
+| Frankfurter (ECB) | One fixing per business day; no bid/ask, no intraday. |
+| Heating oil, cocoa | DATA NOT AVAILABLE FROM CONFIGURED FREE PROVIDERS. |
+| Platinum, palladium | OANDA CFDs only. |
+| OANDA eligibility | Depends on country of residence; India eligibility could not be verified from official pages. Not bypassed. |
+| Provider keys verified? | OANDA, Twelve Data and Alpha Vantage adapters are implemented and tested against their documented formats and error paths, but **not against a real account** (no keys were available). Use Settings → Test connection after adding your key. |
+| Coinbase / Kraken | REST polling (≈10 s), not WebSocket streaming in this build. |
+| FX volume | Tick volume (OANDA) or none; labelled — never shown as centralised volume. |
+| Volume profile | Visible-range profile only; needs real volume (hidden for reference series). No fixed-range or session profile. |
+| Redistribution | Personal use only. No provider licence permits public redistribution on the free tiers. |
+| Binance access | Works from this PC (2026-12-01). Binance is geo-blocked in some countries. |
 
-## 3. Drawing tools
+## 2. Charting & drawings
 
-Implemented: horizontal, vertical, trendline, ray, extended line, horizontal ray, arrow, rectangle, ellipse,
-triangle, parallel channel, Fib retracement, Fib extension, Fib fan, brush, text, price label, measure,
-long/short position, deletion/duplication/lock/hide/recolour/line-style/fill.
+- Kagi / Point & Figure, footprint / order-flow: not implemented.
+- Chart **comparison** (overlaying a second symbol): not implemented.
+- **Candlestick pattern detection** (auto-labelled hammer/engulfing…): not implemented. Manual pattern drawing
+  tools (Elliott, ABCD, H&S) are available.
+- Multi-timeframe EMA inside one chart (e.g. 4H EMA on a 15m chart): not implemented — use a second chart slot.
+- Drawing-based alerts (alert when price crosses a trendline): not implemented.
+- Timezone selection: chart uses the browser's local timezone; `settings.timezone` exists but no UI to change it.
+- Renko/range/line-break are derived (flagged non-executable).
+- Touch: drawing works with tap-points; brush/highlighter need drag; tested in Playwright Pixel 7 emulation, not
+  on a physical phone.
 
-**Not implemented:** Gann fan/box/square, Elliott impulse/correction, ABCD, head & shoulders, pattern
-annotations, pitchfork variants, rotated rectangle, circle as a separate tool, polyline/polygon/arc,
-Fib time zones, Fib channel, cross-line, date-range-only tool, bars-pattern, price-range-only tool.
+## 3. Alerts & notifications
 
-## 4. Indicators
+- The worker runs inside the DEVXTRADES Node process: **paused** when the process stops or Windows sleeps; nothing
+  runs while the PC is off.
+- Web Push requires `npm run vapid` and a secure origin (`localhost` works; phones on LAN need HTTPS, not
+  provided).
+- Email / webhook / Telegram delivery: not implemented.
+- Alert timeframes on end-of-day sources evaluate on daily bars only.
 
-Implemented (40): EMA, SMA, WMA, VWMA, HMA, RMA, DEMA, TEMA, MA Ribbon, Supertrend, Ichimoku,
-ADX/DMI, Aroon, PSAR, Donchian, RSI, MACD, Stochastic, Stochastic RSI, CCI, ROC, Momentum, Williams %R,
-ATR, Bollinger, Keltner, StdDev, Historical Volatility, Average Range, Volume, VWAP, Anchored VWAP, OBV,
-MFI, CMF, A/D, Volume Oscillator, Pivot Points, Fibonacci Levels, Previous Day H/L, Previous Week H/L.
+## 4. Paper trading & backtesting
 
-**Not implemented:** volume profile as a pane study, session-anchored VWAP presets, custom Pine-like
-scripting, multi-timeframe indicator requests in a single instance (you can add the same EMA on two chart
-slots instead), alerts on every single indicator (alerts support price, EMA/SMA, RSI, MACD and generic
-indicator plots exposed in the builder).
+- Paper: no leverage/margin enforcement, liquidation, funding/swap accrual, partial closes or OCO.
+- Backtest P&L is in quote-currency units: no forex pip-value conversion into the account currency, no lot-size
+  rounding, no swap, no perpetual funding, no futures contract multipliers/rollover, no partial fills,
+  no multi-symbol portfolio, no walk-forward optimisation. (The **long/short drawing tool** and risk calculator do
+  show pips and lots.)
 
-## 5. Alerts
+## 5. Other modules
 
-Implemented: price comparisons and crossovers, EMA/SMA vs EMA/SMA/price/number, RSI, MACD, AND/OR groups,
-cooldown, expiry field, trigger history, in-app toast, browser notification.
+- Economic calendar: only with a Twelve Data plan that exposes `/economic_calendar`; otherwise *not configured*.
+- News: not implemented (Alpha Vantage's free news endpoint would consume the 25/day budget).
+- Pine-like scripting: not implemented.
 
-Not implemented: drawing-level crossing alerts, trendline breakout, watchlist-wide alerts, webhook/email/push
-delivery, server-side evaluation while the app is closed.
+## 6. Platform
 
-## 6. Backtesting
-
-Implemented: declarative builder (EMA/SMA/RSI/MACD/Supertrend/Bollinger/ATR vs price or number),
-next-bar-open fills, fees, slippage, spread, leverage, stop/target/trailing, risk-% sizing, cooldown,
-metrics and equity curve, synthetic-series warning.
-
-Not implemented: forex lot/pip-aware P&L inside the backtester (it uses generic quote-currency units), swap
-financing, funding costs for perpetuals, futures contract multipliers/expiry/rollover, partial fills, margin
-calls, multi-symbol portfolios, walk-forward optimisation.
-
-## 7. Paper trading
-
-Implemented: virtual balance, market/limit/stop orders, stop-loss/take-profit, positions/trades, fees and
-slippage, reset.
-
-Not implemented: leverage/margin enforcement, liquidation, funding/swap accrual, partial closes, OCO orders,
-broker sync (none exists by design).
-
-## 8. Market coverage
-
-- Crypto: 45 instruments across Binance spot/futures, Coinbase and Kraken. `POLUSDT` replaced delisted
-  `MATICUSDT`; `TONUSDT` was removed after Binance delisted it. Always verify against `exchangeInfo` before
-  adding symbols.
-- Forex: 18 pairs. Provider coverage depends on your OANDA/Twelve Data subscription.
-- Commodities: 16 spot/CFD reference instruments. **No futures contracts**, no expiry/rollover data, no CME feed.
-- Stocks, ETFs, options, indices, NSE/BSE: deliberately absent.
-
-## 9. PWA
-
-Implemented: installable manifest, maskable icons, offline app shell, update prompt, API responses never
-cached, offline banner, persisted settings/drawings.
-
-Not implemented: server push notifications, background sync of user data, Web Share Target, file handlers,
-named chart templates, true background market service.
-
-## 10. Data rights
-
-No provider licence has been verified for public display or redistribution. Binance/Coinbase/Kraken public
-endpoints are used under their public terms for personal analysis; OANDA and Twelve Data depend on your own
-plan. Do not run this as a public data service without written permission.
+- iPhone "Add to Home Screen" and Android install need HTTPS from the phone's point of view; this local setup
+  serves plain HTTP on 127.0.0.1. Windows desktop install (Chrome/Edge) works on `http://localhost`.
+- Single user by design: no accounts or authentication. Don't expose the server to the internet.
+- The Next.js dev server's offline mode is not representative; offline behaviour is tested against the
+  production build (`npm run build && npm start`).

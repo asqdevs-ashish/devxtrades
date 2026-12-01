@@ -1,51 +1,49 @@
 # Project status
 
-Last updated: 2026-11-28 · build `next 16.4.6` · commit state: working tree
+Last updated: **2026-12-01** · Next.js 16.4.6 · React 19.2 · Node 24.22 · branch history in local git (`git log`).
 
-States: **NOT STARTED · IN PROGRESS · BLOCKED · COMPLETED · VERIFIED**
-(`VERIFIED` = exercised by an automated check or a live request, not merely written.)
+## Phase summary
 
-| Phase | Scope | Status | Evidence |
-|---|---|---|---|
-| 0 | Repository inspection, architecture, dependency research | COMPLETED | repo was empty; stack and scope decisions recorded in `ARCHITECTURE.md` |
-| 1 | Project foundation, PWA shell, design system, settings persistence | VERIFIED | build + Playwright manifest/SW tests |
-| 2 | Market data framework, Binance spot + futures live | VERIFIED | live candles/quotes/depth via API and WS in the browser |
-| 3 | Forex + commodity providers (OANDA, Twelve Data) | BLOCKED (credentials) | adapters complete; `not_configured` path verified with exact missing keys |
-| 4 | Charting workspace, historical/live candles, layouts | VERIFIED | E2E chart render, desktop/mobile screenshots |
-| 5 | EMA + indicator engine (40 indicators) | VERIFIED | 17 unit tests incl. EMA reference values; live legend values |
-| 6 | Drawing tools + persistence | VERIFIED | E2E horizontal line + rectangle persist across reload |
-| 7 | Watchlists, multi-chart layouts, symbol browser | VERIFIED | mobile watchlist sheet test; manual desktop review |
-| 8 | Screeners + volume profile | VERIFIED (profile: partial) | screener E2E against live data; visible-range profile rendered |
-| 9 | Alerts + notifications | COMPLETED (client-side only) | alert creation E2E; delivery limited to in-app/browser notification |
-| 10 | Paper trading + risk calculators | VERIFIED | paper order E2E; 9 risk unit tests |
-| 11 | Strategy builder + backtesting | VERIFIED | 6 backtest unit tests (fills, fees, stop-first, no look-ahead) |
-| 12 | Economic calendar + news | BLOCKED (provider plan) | `/calendar` renders `not_configured` honestly; no news provider |
-| 13 | Admin/monitoring | COMPLETED (reduced) | `/status` provider matrix + probes; no DB/Redis metrics because none exist |
-| 14 | Responsive + PWA verification | VERIFIED | 14 E2E incl. offline cold reload, mobile nav, install primitives |
-| 15 | QA, optimisation, docs, handover | VERIFIED | tsc/lint/build/vitest/e2e all green; 10 docs + OpenAPI written |
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Audit of the MarketPulse codebase, baseline (tsc + 37 unit tests green), git baseline snapshot | COMPLETED |
+| 1 | Free API research (official pages + live probes) → `FREE_API_RESEARCH.md` | COMPLETED |
+| 2 | SQLite + migrations, AES-256-GCM credential store, free-tier budgets, candle cache | VERIFIED |
+| 3 | Providers: Binance spot/USDⓈ-M/COIN-M, Coinbase, Kraken, Frankfurter (live); OANDA, Twelve Data, Alpha Vantage (key-gated) | VERIFIED / BLOCKED on keys |
+| 4 | Settings → Data Providers, Notifications, Data & backup | VERIFIED |
+| 5 | Workspace persistence in SQLite (offline cache, legacy MarketPulse migration) | VERIFIED |
+| 6 | Charts: timeframe correctness, live aggregation, source selector, status banners, replay, CSV | VERIFIED |
+| 7 | Indicators: Wilder fixes, references, templates, value area | VERIFIED |
+| 8 | Drawings: 47 tools, magnet, object tree, undo/redo | VERIFIED |
+| 9 | Server-side alert worker + Web Push | VERIFIED (push needs VAPID keys) |
+| 10 | Rebrand DEVXTRADES, Docker removal, docs | COMPLETED |
+| 11 | Tests: 93 unit, 27 E2E (production build) | VERIFIED |
 
-## Current known failures
+## Bugs found and fixed in the existing code
 
-None in the automated suites. Open external dependencies:
+1. Binance spot listed `45m` / `3h` as native — Binance rejects them (`-1120`); charts on those timeframes failed.
+2. 5s/15s/30s charts fetched **1-minute** bars and showed them as seconds bars (all crypto adapters); Kraken 6h was
+   built from 4h bars that cross 6h boundaries; Twelve Data / OANDA silently fell back to 1h for unsupported
+   timeframes.
+3. Weekly aggregation buckets started on Thursday (epoch-aligned) instead of Monday.
+4. Binance USD-M futures bid/ask were `NaN` (24h ticker has no bid/ask fields).
+5. USD-M futures price precision was hard-coded to 3 decimals for every contract.
+6. **Binance changed its USD-M WebSocket routing**: klines no longer stream on `fstream…/stream` → live futures
+   candles froze. Now `/market/stream` (klines) + `/public/stream` (book ticker).
+7. Alerts: `crosses above/below` behaved like `>`/`<` (fired on every check while above).
+8. **RSI** and **ADX** seeded Wilder's average with a dummy zero for bar 0 (RSI differed from the published
+   StockCharts values by ~0.3 points); ADX smoothing included zero DX values; historical volatility included a fake
+   0 % return.
+9. Fib "fan" drew horizontal retracement lines; "extension" ignored point C.
+10. Volume-profile value area was built from the largest buckets anywhere instead of expanding from the POC;
+    profiles were drawn for zero-volume series.
+11. Several catalogue commodities pointed at OANDA symbols that are not in OANDA's commonly listed CFD set
+    (heating oil, coffee, cocoa, cotton — could not be confirmed without an account); they now show
+    "DATA NOT AVAILABLE" or use a verified free reference series instead.
+12. Service worker cached JS cache-first, pinning stale code after updates.
 
-1. OANDA/Twelve Data credentials — required for live forex/commodity data and the calendar.
-2. Public redistribution licensing — unverified for every provider; run privately.
-3. Background alert delivery — requires a server worker + Web Push keys, not built.
+## Open external dependencies
 
-## Deliberate scope decisions
-
-- Single Next.js app instead of `apps/web + apps/api + apps/worker` monorepo: everything must be runnable and
-  verifiable on one machine.
-- No PostgreSQL/Redis/BullMQ: persistence is browser-local; the trade-off is documented in
-  `KNOWN_LIMITATIONS.md` rather than faked with unused infrastructure.
-- Custom canvas chart engine instead of KLineCharts/lightweight-charts: drawing hit-testing and position tools
-  needed direct coordinate control.
-
-## Next milestones (if the project continues)
-
-1. Add Postgres + Drizzle/Prisma and move watchlists/drawings/alerts/paper accounts server-side (schema is sketched
-   in the original brief; not created yet).
-2. Extract a worker that keeps Binance/FX streams open and evaluates alerts, then Web Push (VAPID) delivery.
-3. Server-side candle store for gap-free history and faster initial chart loads.
-4. Gann/Elliott/pattern drawing tools and Kagi/P&F chart types.
-5. Forex-aware backtest P&L (pip value, lot size, swap) and futures rollover modelling.
+- Your free keys (Alpha Vantage, Twelve Data) and/or an OANDA practice account to activate forex intraday and
+  commodities. See `FREE_PROVIDER_SETUP.md`.
+- `npm run vapid` if you want Web Push.
