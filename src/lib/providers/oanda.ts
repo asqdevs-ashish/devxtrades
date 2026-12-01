@@ -1,6 +1,7 @@
-import { oandaGranularity } from "@/lib/market/timeframes";
+import { aggregateCandles, oandaGranularity, planTimeframe, timeframeSeconds } from "@/lib/market/timeframes";
 import type { Candle, Instrument, MarketDataAdapter, ProviderId, QuotePayload } from "@/lib/market/types";
 import { ProviderError } from "@/lib/market/types";
+import { credential, getProviderConfig, isProviderReady, markProviderSuccess, missingCredentials } from "@/server/credentials";
 import { fetchJson, num } from "./http";
 
 type OandaCandles = {
@@ -49,27 +50,53 @@ export class OandaAdapter implements MarketDataAdapter {
   };
 
   private token(): string | undefined {
-    return process.env.OANDA_API_KEY?.trim() || undefined;
+    return credential("oanda", "apiKey");
   }
 
   private accountId(): string | undefined {
-    return process.env.OANDA_ACCOUNT_ID?.trim() || undefined;
+    return credential("oanda", "accountId");
   }
 
   private host(): string {
-    return process.env.OANDA_ENV === "live" ? "https://api-fxtrade.oanda.com" : "https://api-fxpractice.oanda.com";
+    return getProviderConfig("oanda").environment === "live"
+      ? "https://api-fxtrade.oanda.com"
+      : "https://api-fxpractice.oanda.com";
   }
 
   isConfigured(): boolean {
-    return process.env.OANDA_ENABLED === "true" && Boolean(this.token()) && Boolean(this.accountId());
+    return isProviderReady("oanda");
   }
 
   missingConfig(): string[] {
-    const missing: string[] = [];
-    if (process.env.OANDA_ENABLED !== "true") missing.push("OANDA_ENABLED=true");
-    if (!this.token()) missing.push("OANDA_API_KEY");
-    if (!this.accountId()) missing.push("OANDA_ACCOUNT_ID");
-    return missing;
+    return missingCredentials("oanda");
+  }
+
+  /** Connection test: account summary + one EUR_USD price. Never returns the token. */
+  async testConnection(): Promise<{ ok: boolean; message: string; details?: Record<string, unknown> }> {
+    const accountId = this.accountId();
+    if (!this.token() || !accountId) return { ok: false, message: "API token and Account ID are required." };
+    const summary = await fetchJson<{ account: { currency: string; alias?: string } }>(
+      `${this.host()}/v3/accounts/${encodeURIComponent(accountId)}/summary`,
+      this.provider,
+      { headers: this.headers(), retries: 0 },
+    );
+    const instruments = await fetchJson<{ instruments: Array<{ name: string; type: string }> }>(
+      `${this.host()}/v3/accounts/${encodeURIComponent(accountId)}/instruments`,
+      this.provider,
+      { headers: this.headers(), retries: 0 },
+    );
+    const names = instruments.instruments.map((i) => i.name);
+    markProviderSuccess("oanda");
+    return {
+      ok: true,
+      message: `Connected to ${getProviderConfig("oanda").environment} account (${summary.account.currency}). ${names.length} tradeable instruments.`,
+      details: {
+        currency: summary.account.currency,
+        instrumentCount: names.length,
+        metals: names.filter((n) => /^X(AU|AG|PT|PD|CU)_/.test(n)),
+        commodities: names.filter((n) => /(WTICO|BCO|NATGAS|CORN|WHEAT|SOYBN|SUGAR)_/.test(n)),
+      },
+    };
   }
 
   private headers(): Record<string, string> {
@@ -88,9 +115,12 @@ export class OandaAdapter implements MarketDataAdapter {
     limit: number;
     endTime?: number;
   }): Promise<{ candles: Candle[]; exchangeTs: number | null }> {
+    const plan = planTimeframe("oanda", timeframe);
+    if (!plan) throw new ProviderError("oanda", `Timeframe ${timeframe} is not available from OANDA`, "BAD_REQUEST");
+    const perBase = plan.native ? 1 : Math.ceil(timeframeSeconds(timeframe) / timeframeSeconds(plan.base));
     const params = new URLSearchParams({
-      granularity: oandaGranularity(timeframe),
-      count: String(Math.min(5000, Math.max(10, limit))),
+      granularity: oandaGranularity(plan.base),
+      count: String(Math.min(5000, Math.max(10, limit * perBase))),
       price: "M",
     });
     const data = await fetchJson<OandaCandles>(
@@ -98,6 +128,7 @@ export class OandaAdapter implements MarketDataAdapter {
       this.provider,
       { headers: this.headers(), retries: 0 },
     );
+    markProviderSuccess("oanda");
     const candles: Candle[] = (data.candles ?? [])
       .map((c) => ({
         t: Date.parse(c.time),
@@ -108,7 +139,8 @@ export class OandaAdapter implements MarketDataAdapter {
         v: c.volume,
       }))
       .sort((a, b) => a.t - b.t);
-    return { candles, exchangeTs: candles.length ? candles[candles.length - 1].t : null };
+    const out = plan.native ? candles : aggregateCandles(candles, timeframeSeconds(timeframe), timeframeSeconds(plan.base));
+    return { candles: out.slice(-limit), exchangeTs: candles.length ? candles[candles.length - 1].t : null };
   }
 
   async fetchQuote(providerSymbol: string, _instrument: Instrument): Promise<QuotePayload> {

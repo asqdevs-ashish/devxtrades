@@ -1,18 +1,22 @@
-import { twelveDataInterval, timeframeSeconds } from "@/lib/market/timeframes";
+import { aggregateCandles, planTimeframe, twelveDataInterval, timeframeSeconds } from "@/lib/market/timeframes";
 import type { Candle, Instrument, MarketDataAdapter, ProviderId, QuotePayload } from "@/lib/market/types";
 import { ProviderError } from "@/lib/market/types";
+import { credential, isProviderReady, markProviderSuccess, missingCredentials } from "@/server/credentials";
+import { reserveRequest } from "@/server/usage";
 import { fetchJson, num } from "./http";
 
 const BASE = "https://api.twelvedata.com";
 
 type TimeSeriesResponse = {
   status?: string;
+  meta?: { exchange_timezone?: string };
   code?: number;
   message?: string;
   values?: Array<{ datetime: string; open: string; high: string; low: string; close: string; volume?: string }>;
 };
 
 type QuoteResponse = {
+  code?: number;
   status?: string;
   message?: string;
   symbol?: string;
@@ -41,18 +45,51 @@ export class TwelveDataAdapter implements MarketDataAdapter {
   };
 
   private key(): string | undefined {
-    return process.env.TWELVEDATA_API_KEY?.trim() || undefined;
+    return credential("twelvedata", "apiKey");
   }
 
   isConfigured(): boolean {
-    return process.env.TWELVEDATA_ENABLED === "true" && Boolean(this.key());
+    return isProviderReady("twelvedata");
   }
 
   missingConfig(): string[] {
-    const missing: string[] = [];
-    if (process.env.TWELVEDATA_ENABLED !== "true") missing.push("TWELVEDATA_ENABLED=true");
-    if (!this.key()) missing.push("TWELVEDATA_API_KEY");
-    return missing;
+    return missingCredentials("twelvedata");
+  }
+
+  /** Connection test: /api_usage costs 0 credits per the docs, then one EUR/USD price (1 credit). */
+  async testConnection(): Promise<{ ok: boolean; message: string; details?: Record<string, unknown> }> {
+    const key = this.requireKey();
+    const usage = await fetchJson<{ status?: string; message?: string; current_usage?: number; plan_limit?: number; plan_category?: string }>(
+      `${BASE}/api_usage?apikey=${encodeURIComponent(key)}`,
+      this.provider,
+      { retries: 0 },
+    );
+    if (usage.status === "error") return { ok: false, message: usage.message ?? "Twelve Data rejected the key" };
+    reserveRequest("twelvedata");
+    const price = await fetchJson<{ price?: string; status?: string; message?: string }>(
+      `${BASE}/price?symbol=EUR/USD&apikey=${encodeURIComponent(key)}`,
+      this.provider,
+      { retries: 0 },
+    );
+    if (price.status === "error" || !price.price) return { ok: false, message: price.message ?? "No EUR/USD price returned" };
+    markProviderSuccess("twelvedata");
+    return {
+      ok: true,
+      message: `Key valid (${usage.plan_category ?? "plan"}). EUR/USD = ${price.price}. Credits used this minute: ${usage.current_usage ?? "?"}/${usage.plan_limit ?? "?"}.`,
+      details: { plan: usage.plan_category, planLimit: usage.plan_limit },
+    };
+  }
+
+  private check<T extends { status?: string; code?: number; message?: string }>(data: T, what: string): T {
+    if (data.status === "error") {
+      const code = data.code === 429 ? "RATE_LIMITED" : data.code === 401 ? "NOT_CONFIGURED" : "UPSTREAM";
+      const msg =
+        data.code === 403 || /upgrade|plan|available starting/i.test(data.message ?? "")
+          ? `Not available on the free Basic plan: ${data.message ?? what}`
+          : data.message ?? `Twelve Data ${what} failed`;
+      throw new ProviderError("twelvedata", msg, code);
+    }
+    return data;
   }
 
   private requireKey(): string {
@@ -72,18 +109,24 @@ export class TwelveDataAdapter implements MarketDataAdapter {
     endTime?: number;
   }): Promise<{ candles: Candle[]; exchangeTs: number | null }> {
     const key = this.requireKey();
+    const plan = planTimeframe("twelvedata", timeframe);
+    if (!plan) throw new ProviderError("twelvedata", `Timeframe ${timeframe} is not available from Twelve Data`, "BAD_REQUEST");
+    const perBase = plan.native ? 1 : Math.ceil(timeframeSeconds(timeframe) / timeframeSeconds(plan.base));
     const params = new URLSearchParams({
       symbol: providerSymbol,
-      interval: twelveDataInterval(timeframe),
-      outputsize: String(Math.min(5000, Math.max(10, limit))),
+      interval: twelveDataInterval(plan.base),
+      outputsize: String(Math.min(5000, Math.max(10, limit * perBase))),
       timezone: "UTC",
       order: "ASC",
       apikey: key,
     });
-    const data = await fetchJson<TimeSeriesResponse>(`${BASE}/time_series?${params}`, this.provider, {
-      retries: 0,
-    });
-    if (data.status === "error" || !data.values) {
+    reserveRequest("twelvedata");
+    const data = this.check(
+      await fetchJson<TimeSeriesResponse>(`${BASE}/time_series?${params}`, this.provider, { retries: 0 }),
+      "time_series",
+    );
+    markProviderSuccess("twelvedata");
+    if (!data.values) {
       throw new ProviderError("twelvedata", data.message ?? "Twelve Data time_series failed", "UPSTREAM");
     }
     const candles: Candle[] = data.values
@@ -97,19 +140,21 @@ export class TwelveDataAdapter implements MarketDataAdapter {
       }))
       .filter((c) => Number.isFinite(c.c))
       .sort((a, b) => a.t - b.t);
-    return { candles, exchangeTs: candles.length ? candles[candles.length - 1].t : null };
+    const out = plan.native ? candles : aggregateCandles(candles, timeframeSeconds(timeframe), timeframeSeconds(plan.base));
+    return { candles: out.slice(-limit), exchangeTs: candles.length ? candles[candles.length - 1].t : null };
   }
 
   async fetchQuote(providerSymbol: string, _instrument: Instrument): Promise<QuotePayload> {
     const key = this.requireKey();
+    reserveRequest("twelvedata");
     const data = await fetchJson<QuoteResponse>(
       `${BASE}/quote?symbol=${encodeURIComponent(providerSymbol)}&apikey=${key}`,
       this.provider,
       { retries: 0 },
     );
-    if (data.status === "error" || data.close === undefined) {
-      throw new ProviderError("twelvedata", data.message ?? "Twelve Data quote failed", "UPSTREAM");
-    }
+    this.check(data, "quote");
+    if (data.close === undefined) throw new ProviderError("twelvedata", "Twelve Data quote returned no price", "UPSTREAM");
+    markProviderSuccess("twelvedata");
     return {
       price: num(data.close),
       bid: null,
@@ -136,6 +181,7 @@ export class TwelveDataAdapter implements MarketDataAdapter {
   > {
     const key = this.requireKey();
     const params = new URLSearchParams({ apikey: key, start_date: from, end_date: to });
+    reserveRequest("twelvedata");
     const data = await fetchJson<{ status?: string; values?: Array<Record<string, string>> }>(
       `${BASE}/economic_calendar?${params}`,
       this.provider,

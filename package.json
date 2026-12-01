@@ -1,23 +1,32 @@
 {
-  "name": "marketpulse",
-  "version": "0.1.0",
+  "name": "devxtrades",
+  "version": "1.0.0",
   "private": true,
-  "description": "MarketPulse — TradingView-inspired technical analysis PWA for Forex, Crypto and Commodities",
+  "description": "DEVXTRADES: personal, free-first TradingView-style analysis PWA for Forex, Crypto and Commodities (local SQLite, no Docker)",
   "scripts": {
-    "dev": "next dev",
+    "setup": "node scripts/setup-env.mjs",
+    "predev": "node scripts/setup-env.mjs",
+    "dev": "next dev -H 127.0.0.1 -p 3000",
+    "dev:lan": "next dev -H 0.0.0.0 -p 3000",
+    "prebuild": "node scripts/setup-env.mjs",
     "build": "next build",
-    "start": "next start",
+    "prestart": "node scripts/setup-env.mjs",
+    "start": "next start -H 127.0.0.1 -p 3000",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "db:migrate": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/db-migrate.mjs",
+    "db:backup": "node scripts/db-backup.mjs",
+    "vapid": "node scripts/generate-vapid.mjs",
     "verify": "tsc --noEmit && vitest run"
   },
   "dependencies": {
     "next": "16.4.6",
     "react": "19.2.0",
     "react-dom": "19.2.0",
+    "web-push": "^3.6.7",
     "zustand": "5.1.0"
   },
   "devDependencies": {
@@ -27,6 +36,7 @@
     "@types/node": "24.10.1",
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.4",
+    "@types/web-push": "^3.6.4",
     "eslint": "9.39.1",
     "eslint-config-next": "16.4.6",
     "sharp": "^0.35.5",
@@ -35,6 +45,6 @@
     "vitest": "5.1.2"
   },
   "engines": {
-    "node": ">=20.9.0"
+    "node": ">=22.13.0"
   }
 }

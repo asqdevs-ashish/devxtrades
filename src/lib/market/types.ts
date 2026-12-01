@@ -5,10 +5,13 @@ export type AssetClass = "forex" | "crypto" | "commodity";
 export type ProviderId =
   | "binance"
   | "binance-futures"
+  | "binance-coinm"
   | "coinbase"
   | "kraken"
   | "oanda"
   | "twelvedata"
+  | "alphavantage"
+  | "frankfurter"
   | "forex"
   | "commodity"
   | "demo";
@@ -19,6 +22,8 @@ export interface InstrumentSource {
   provider: ProviderId;
   symbol: string;
   kind: InstrumentKind;
+  /** Short description of this source's price type, e.g. "EIA spot (daily close)". */
+  label?: string;
 }
 
 export interface Instrument {
@@ -39,6 +44,15 @@ export interface Instrument {
   contractSize: number;
   category: "major" | "minor" | "exotic" | "metal" | "energy" | "agriculture" | "crypto";
   sources: InstrumentSource[];
+  /** Contract metadata where known (futures/perpetuals). */
+  contract?: {
+    multiplier?: string;
+    tickSize?: number;
+    expiry?: string | null;
+    tradingHours?: string;
+    rollover?: string;
+    settlement?: string;
+  };
   /** True when at least one source is public and keyless. */
   keyless: boolean;
   note?: string;
@@ -57,7 +71,9 @@ export interface Candle {
 export type FeedStatus =
   | "live"
   | "delayed"
+  | "historical"
   | "stale"
+  | "rate_limited"
   | "closed"
   | "connecting"
   | "disconnected"
@@ -78,6 +94,18 @@ export interface DataProvenance {
   /** `true` when the payload is real market data, `false` for demo/replay. */
   live: boolean;
   note?: string;
+  /** What kind of price this source provides (spot, CFD, perpetual, reference …). */
+  sourceKind?: InstrumentKind;
+  /** Human label of the price type, e.g. "Spot reference (daily)". */
+  sourceLabel?: string;
+  /** Set when the requested/preferred provider could not serve and another one did. */
+  fallbackFrom?: ProviderId;
+  /** Other providers that can serve this instrument (for manual selection). */
+  alternatives?: Array<{ provider: ProviderId; kind: InstrumentKind; ready: boolean; missing: string[] }>;
+  /** Timeframes the resolved provider can serve (native or exact aggregation). */
+  supportedTimeframes?: string[];
+  /** Volume semantics, e.g. "tick volume (not centralized)" for FX. */
+  volumeNote?: string;
 }
 
 export interface CandleSeries extends DataProvenance {

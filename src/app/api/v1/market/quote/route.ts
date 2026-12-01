@@ -10,13 +10,14 @@ export async function GET(req: NextRequest) {
     .map((s) => s.trim())
     .filter(Boolean);
   const mode = (searchParams.get("mode") as DataMode) || defaultDataMode();
+  const provider = searchParams.get("provider");
   if (!instruments.length) return fail(400, "MISSING_INSTRUMENT", "Provide `instrument` or `instruments`");
   if (instruments.length > 40) return fail(400, "TOO_MANY", "Maximum 40 instruments per quote request");
   if (mode !== "live" && mode !== "demo") return fail(400, "BAD_MODE", "mode must be live or demo");
 
   const quotes = await Promise.all(
     instruments.map((id) =>
-      cached(`${mode}:quote:${id}`, 3_000, () => fetchQuoteFor(id, mode)),
+      cached(`${mode}:quote:${id}:${provider ?? "auto"}`, 3_000, () => fetchQuoteFor(id, mode, instruments.length === 1 ? provider : null)),
     ),
   );
   return ok({ receivedAt: Date.now(), quotes });

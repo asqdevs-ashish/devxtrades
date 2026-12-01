@@ -13,9 +13,12 @@ export async function GET(req: NextRequest) {
   if (!getTimeframe(timeframe)) return fail(400, "BAD_TIMEFRAME", `Unknown timeframe ${timeframe}`);
   if (mode !== "live" && mode !== "demo") return fail(400, "BAD_MODE", "mode must be live or demo");
   const limit = clamp(Math.floor(parseNumber(searchParams.get("limit"), 500)), 10, 1000);
+  const provider = searchParams.get("provider");
+  const endTimeRaw = searchParams.get("endTime");
+  const endTime = endTimeRaw ? parseNumber(endTimeRaw, NaN) : undefined;
 
-  const series = await cached(`${mode}:${instrumentId}:${timeframe}:${limit}`, mode === "demo" ? 5_000 : 4_000, () =>
-    fetchSeries({ instrumentId, timeframe, limit, mode }),
+  const series = await cached(`${mode}:${instrumentId}:${timeframe}:${limit}:${provider ?? "auto"}:${endTime ?? ""}`, mode === "demo" ? 5_000 : 4_000, () =>
+    fetchSeries({ instrumentId, timeframe, limit, mode, provider, endTime: Number.isFinite(endTime) ? endTime : undefined }),
   );
   return ok(series);
 }

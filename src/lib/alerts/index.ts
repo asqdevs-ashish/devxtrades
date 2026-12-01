@@ -71,17 +71,18 @@ function operandValue(
   }
 }
 
-function compare(l: number, r: number, op: Comparator): boolean {
+function compare(l: number, r: number, op: Comparator, lp = NaN, rp = NaN): boolean {
   if (!Number.isFinite(l) || !Number.isFinite(r)) return false;
   switch (op) {
     case "greater_than":
       return l > r;
     case "less_than":
       return l < r;
+    // A cross needs the previous bar on the other side (same semantics as the backtester).
     case "crosses_above":
-      return l > r;
+      return Number.isFinite(lp) && Number.isFinite(rp) && lp <= rp && l > r;
     case "crosses_below":
-      return l < r;
+      return Number.isFinite(lp) && Number.isFinite(rp) && lp >= rp && l < r;
   }
 }
 
@@ -121,7 +122,14 @@ function evalNode(
     const results = node.items.map((n) => evalNode(n, candles, i, quote));
     return node.logic === "AND" ? results.every(Boolean) : results.some(Boolean);
   }
-  return compare(operandValue(node.left, candles, i, quote), operandValue(node.right, candles, i, quote), node.op);
+  const crossing = node.op === "crosses_above" || node.op === "crosses_below";
+  return compare(
+    operandValue(node.left, candles, i, quote),
+    operandValue(node.right, candles, i, quote),
+    node.op,
+    crossing ? operandValue(node.left, candles, i - 1, quote) : NaN,
+    crossing ? operandValue(node.right, candles, i - 1, quote) : NaN,
+  );
 }
 
 /** Evaluates the current (latest) state of an alert. Crossover comparisons use the previous bar. */
@@ -133,7 +141,7 @@ export function evaluateAlert(alert: Alert, context: AlertContext): { triggered:
   const price = quote?.price ?? candles[i].c;
   return {
     triggered,
-    message: `${alert.symbol} ${price} — ${describeGroup(alert.root)}`,
+    message: `${alert.symbol} ${price}: ${describeGroup(alert.root)}`,
   };
 }
 

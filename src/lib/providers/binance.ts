@@ -1,9 +1,13 @@
 import {
   aggregateCandles,
   binanceInterval,
+  NATIVE_TIMEFRAMES,
+  planTimeframe,
   timeframeSeconds,
 } from "@/lib/market/timeframes";
+import { ProviderError } from "@/lib/market/types";
 import type { Candle, Instrument, MarketDataAdapter, ProviderId, QuotePayload } from "@/lib/market/types";
+import { isProviderReady, missingCredentials } from "@/server/credentials";
 import { fetchJson, num } from "./http";
 
 const SPOT_BASE = "https://api.binance.com";
@@ -25,26 +29,8 @@ type BookTicker = { bidPrice: string; askPrice: string };
 
 type Depth = { bids: [string, string][]; asks: [string, string][]; lastUpdateId: number };
 
-/** Native Binance spot intervals. Anything else is aggregated from the closest supported base. */
-const NATIVE = new Set([
-  "1s",
-  "1m",
-  "3m",
-  "5m",
-  "15m",
-  "30m",
-  "45m",
-  "1h",
-  "2h",
-  "3h",
-  "4h",
-  "6h",
-  "8h",
-  "12h",
-  "1D",
-  "1W",
-  "1M",
-]);
+/** Native Binance spot intervals. Anything else is aggregated exactly from a divisor interval. */
+const NATIVE = new Set(NATIVE_TIMEFRAMES.binance);
 
 export class BinanceAdapter implements MarketDataAdapter {
   provider: ProviderId = "binance";
@@ -58,11 +44,11 @@ export class BinanceAdapter implements MarketDataAdapter {
   };
 
   isConfigured(): boolean {
-    return process.env.BINANCE_ENABLED !== "false";
+    return isProviderReady("binance");
   }
 
   missingConfig(): string[] {
-    return this.isConfigured() ? [] : ["BINANCE_ENABLED is set to false"];
+    return missingCredentials("binance");
   }
 
   async fetchCandles({
@@ -77,9 +63,9 @@ export class BinanceAdapter implements MarketDataAdapter {
     endTime?: number;
   }): Promise<{ candles: Candle[]; exchangeTs: number | null }> {
     const wants = timeframe;
-    const native = NATIVE.has(wants);
-    // For unsupported intervals fetch a finer native base and aggregate.
-    const base = native ? wants : wants === "5s" || wants === "15s" || wants === "30s" ? "1m" : "1h";
+    const plan = planTimeframe("binance", wants);
+    if (!plan) throw new ProviderError("binance", `Timeframe ${wants} is not available from Binance spot`, "BAD_REQUEST");
+    const { base, native } = plan;
     const fetchLimit = Math.min(1000, native ? limit : Math.min(1000, limit * Math.max(2, Math.ceil(timeframeSeconds(wants) / timeframeSeconds(base)))));
     const params = new URLSearchParams({
       symbol: providerSymbol,

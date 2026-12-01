@@ -1,5 +1,7 @@
-import { aggregateCandles, timeframeSeconds } from "@/lib/market/timeframes";
+import { aggregateCandles, planTimeframe, timeframeSeconds } from "@/lib/market/timeframes";
+import { ProviderError } from "@/lib/market/types";
 import type { Candle, Instrument, MarketDataAdapter, ProviderId, QuotePayload } from "@/lib/market/types";
+import { isProviderReady, missingCredentials } from "@/server/credentials";
 import { fetchJson, num } from "./http";
 
 const BASE = "https://api.exchange.coinbase.com";
@@ -19,11 +21,11 @@ export class CoinbaseAdapter implements MarketDataAdapter {
   };
 
   isConfigured(): boolean {
-    return process.env.COINBASE_ENABLED !== "false";
+    return isProviderReady("coinbase");
   }
 
   missingConfig(): string[] {
-    return this.isConfigured() ? [] : ["COINBASE_ENABLED is set to false"];
+    return missingCredentials("coinbase");
   }
 
   private granularityFor(timeframe: string): { granularity: Granularity; native: boolean } {
@@ -35,16 +37,9 @@ export class CoinbaseAdapter implements MarketDataAdapter {
       "6h": 21600,
       "1D": 86400,
     };
-    const g = map[timeframe];
-    if (g) return { granularity: g, native: true };
-    // Fall back to the largest supported granularity below the request.
-    const target = timeframeSeconds(timeframe);
-    if (target < 300) return { granularity: 60, native: false };
-    if (target < 900) return { granularity: 300, native: false };
-    if (target < 3600) return { granularity: 900, native: false };
-    if (target < 21600) return { granularity: 3600, native: false };
-    if (target < 86400) return { granularity: 21600, native: false };
-    return { granularity: 86400, native: false };
+    const plan = planTimeframe("coinbase", timeframe);
+    if (!plan) throw new ProviderError("coinbase", `Timeframe ${timeframe} is not available from Coinbase`, "BAD_REQUEST");
+    return { granularity: map[plan.base], native: plan.native };
   }
 
   async fetchCandles({
@@ -58,7 +53,8 @@ export class CoinbaseAdapter implements MarketDataAdapter {
     endTime?: number;
   }): Promise<{ candles: Candle[]; exchangeTs: number | null }> {
     const { granularity, native } = this.granularityFor(timeframe);
-    const span = granularity * Math.min(300, limit);
+    const perBase = native ? 1 : Math.ceil(timeframeSeconds(timeframe) / granularity);
+    const span = granularity * Math.min(300, limit * perBase);
     const end = new Date();
     const start = new Date(end.getTime() - span * 1000);
     const url = `${BASE}/products/${encodeURIComponent(providerSymbol)}/candles?granularity=${granularity}&start=${start.toISOString()}&end=${end.toISOString()}`;

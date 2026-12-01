@@ -1,4 +1,30 @@
-import type { AssetClass, Instrument } from "./types";
+import type { AssetClass, Instrument, InstrumentSource } from "./types";
+
+/**
+ * DEVXTRADES instrument catalogue — FOREX, CRYPTO and COMMODITIES only.
+ *
+ * Identity rules
+ * - Exchange-specific crypto instruments are separate records (BTCUSDT on Binance ≠ BTC-USD on Coinbase ≠ XBT/USD
+ *   on Kraken). Their histories and volumes are never merged.
+ * - A multi-source instrument only lists sources that quote the SAME underlying in the SAME unit. Each source
+ *   carries its own `kind` (spot / cfd / reference) and label, which the UI shows next to every price.
+ * - Reference series published in different units or at different frequencies (EIA spot oil, IMF monthly agri)
+ *   are separate instruments, never blended into a CFD chart.
+ * - No exchange futures contracts are listed: no free, licensed futures feed was found (see FREE_API_RESEARCH.md).
+ */
+
+function fxSources(pair: string, opts: { oanda?: boolean; frankfurter?: boolean }): InstrumentSource[] {
+  const s: InstrumentSource[] = [];
+  if (opts.oanda !== false) {
+    s.push({ provider: "oanda", symbol: pair.replace("/", "_"), kind: "spot", label: "OANDA broker quote (bid/ask)" });
+  }
+  s.push({ provider: "twelvedata", symbol: pair, kind: "reference", label: "Twelve Data FX rate" });
+  s.push({ provider: "alphavantage", symbol: `FX:${pair}`, kind: "reference", label: "Alpha Vantage FX (end of day)" });
+  if (opts.frankfurter !== false) {
+    s.push({ provider: "frankfurter", symbol: pair, kind: "reference", label: "ECB reference rate (daily fixing)" });
+  }
+  return s;
+}
 
 function fx(
   symbol: string,
@@ -6,6 +32,7 @@ function fx(
   category: "major" | "minor" | "exotic",
   precision: number,
   pipSize: number,
+  opts: { oanda?: boolean; frankfurter?: boolean } = {},
 ): Instrument {
   const [base, quote] = symbol.split("/");
   return {
@@ -21,26 +48,27 @@ function fx(
     pipSize,
     contractSize: 100_000,
     category,
-    sources: [
-      { provider: "oanda", symbol: symbol.replace("/", "_"), kind: "cfd" },
-      { provider: "twelvedata", symbol, kind: "reference" },
-    ],
-    keyless: false,
-    note: "Requires OANDA or Twelve Data credentials. OANDA prices are broker quotes, not interbank feeds.",
+    sources: fxSources(symbol, opts),
+    keyless: opts.frankfurter !== false,
+    note:
+      "OTC market with no central exchange. OANDA = broker bid/ask; Twelve Data = aggregated rate; ECB = one daily fixing. FX volume is provider tick volume, not traded volume.",
   };
 }
 
+type CryptoProvider = "binance" | "binance-futures" | "binance-coinm" | "coinbase" | "kraken";
+
 function crypto(
-  provider: "binance" | "binance-futures" | "coinbase" | "kraken",
+  provider: CryptoProvider,
   providerSymbol: string,
   display: string,
   name: string,
   precision: number,
   kind: "spot" | "perpetual",
+  contract?: Instrument["contract"],
+  contractSize = 1,
 ): Instrument {
   const [base, quote] = display.split("/");
-  const exchange =
-    provider === "binance" || provider === "binance-futures" ? "Binance" : provider === "coinbase" ? "Coinbase" : "Kraken";
+  const exchange = provider.startsWith("binance") ? "Binance" : provider === "coinbase" ? "Coinbase" : "Kraken";
   return {
     id: `crypto:${provider}:${providerSymbol}`,
     symbol: display,
@@ -52,10 +80,18 @@ function crypto(
     pricePrecision: precision,
     tickSize: Math.pow(10, -precision),
     pipSize: null,
-    contractSize: 1,
+    contractSize,
     category: "crypto",
-    sources: [{ provider, symbol: providerSymbol, kind }],
+    sources: [
+      {
+        provider,
+        symbol: providerSymbol,
+        kind,
+        label: kind === "perpetual" ? `${exchange} perpetual (exchange trades)` : `${exchange} spot (exchange trades)`,
+      },
+    ],
     keyless: true,
+    contract,
   };
 }
 
@@ -64,34 +100,32 @@ function commodity(
   name: string,
   category: "metal" | "energy" | "agriculture",
   precision: number,
-  oandaSymbol: string,
-  twelveSymbol: string,
-  contractSize: number,
-  note?: string,
+  sources: InstrumentSource[],
+  note: string,
+  id = `commodity:${symbol.replace("/", "_")}`,
 ): Instrument {
   const [base, quote] = symbol.split("/");
   return {
-    id: `commodity:${symbol.replace("/", "_")}`,
+    id,
     symbol,
     name,
     assetClass: "commodity",
     exchange: null,
     base,
-    quote,
+    quote: quote ?? "USD",
     pricePrecision: precision,
     tickSize: Math.pow(10, -precision),
     pipSize: null,
-    contractSize,
+    contractSize: 1,
     category,
-    sources: [
-      { provider: "oanda", symbol: oandaSymbol, kind: "cfd" },
-      { provider: "twelvedata", symbol: twelveSymbol, kind: "reference" },
-    ],
+    sources,
     keyless: false,
-    note:
-      note ??
-      "CFD/reference price from the configured provider. This is NOT the exchange futures contract (e.g. COMEX GC). Never mixed with futures history.",
+    note,
   };
+}
+
+function oandaCfd(symbol: string): InstrumentSource {
+  return { provider: "oanda", symbol, kind: "cfd", label: "OANDA CFD (broker quote)" };
 }
 
 export const FOREX_INSTRUMENTS: Instrument[] = [
@@ -107,12 +141,14 @@ export const FOREX_INSTRUMENTS: Instrument[] = [
   fx("GBP/JPY", "British Pound / Japanese Yen", "minor", 3, 0.01),
   fx("EUR/AUD", "Euro / Australian Dollar", "minor", 5, 0.0001),
   fx("GBP/AUD", "British Pound / Australian Dollar", "minor", 5, 0.0001),
+  fx("GBP/CHF", "British Pound / Swiss Franc", "minor", 5, 0.0001),
   fx("AUD/JPY", "Australian Dollar / Japanese Yen", "minor", 3, 0.01),
   fx("CAD/JPY", "Canadian Dollar / Japanese Yen", "minor", 3, 0.01),
   fx("USD/TRY", "US Dollar / Turkish Lira", "exotic", 5, 0.0001),
   fx("USD/ZAR", "US Dollar / South African Rand", "exotic", 5, 0.0001),
   fx("USD/MXN", "US Dollar / Mexican Peso", "exotic", 5, 0.0001),
   fx("USD/SGD", "US Dollar / Singapore Dollar", "exotic", 5, 0.0001),
+  fx("USD/INR", "US Dollar / Indian Rupee", "exotic", 4, 0.01, { oanda: false }),
 ];
 
 const BINANCE_SPOT: Array<[string, string, number]> = [
@@ -147,62 +183,192 @@ const BINANCE_SPOT: Array<[string, string, number]> = [
   ["BNBETH", "BNB/ETH", 5],
 ];
 
+/** Price precision from /fapi/v1/exchangeInfo (2026-12-01). */
+const USDM_PRECISION: Record<string, number> = {
+  BTCUSDT: 2,
+  ETHUSDT: 2,
+  BNBUSDT: 3,
+  SOLUSDT: 4,
+  XRPUSDT: 4,
+  DOGEUSDT: 6,
+  ADAUSDT: 5,
+  AVAXUSDT: 4,
+  LINKUSDT: 3,
+};
+
+/** Live COIN-M perpetuals from /dapi/v1/exchangeInfo (2026-12-01). BTC = 100 USD/contract, others 10 USD. */
+const COINM: Array<[string, number]> = [
+  ["BTCUSD_PERP", 1],
+  ["ETHUSD_PERP", 2],
+  ["BNBUSD_PERP", 3],
+  ["SOLUSD_PERP", 3],
+  ["XRPUSD_PERP", 4],
+  ["DOGEUSD_PERP", 6],
+  ["ADAUSD_PERP", 5],
+];
+
+function perpContract(settlement: string, multiplier: string): Instrument["contract"] {
+  return {
+    multiplier,
+    expiry: null,
+    tradingHours: "24/7",
+    rollover: "Perpetual: no expiry. Funding is exchanged every 8h (see funding rate).",
+    settlement,
+  };
+}
+
 export const CRYPTO_INSTRUMENTS: Instrument[] = [
   ...BINANCE_SPOT.map(([ps, display, prec]) =>
     crypto("binance", ps, display, `${display.split("/")[0]} / ${display.split("/")[1]} · Binance spot`, prec, "spot"),
   ),
-  ...["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT"].map(
-    (ps) =>
-      crypto(
-        "binance-futures",
-        ps,
-        `${ps.replace("USDT", "/USDT")}`,
-        `${ps.replace("USDT", "")} / USDT perpetual · Binance Futures`,
-        3,
-        "perpetual",
-      ),
+  ...Object.entries(USDM_PRECISION).map(([ps, prec]) =>
+    crypto(
+      "binance-futures",
+      ps,
+      ps.replace("USDT", "/USDT"),
+      `${ps.replace("USDT", "")} / USDT perpetual · Binance USDⓈ-M`,
+      prec,
+      "perpetual",
+      perpContract("USDT-margined, linear", `1 ${ps.replace("USDT", "")} per unit`),
+    ),
   ),
-  ...[
-    ["BTC-USD", "BTC/USD", 2],
-    ["ETH-USD", "ETH/USD", 2],
-    ["SOL-USD", "SOL/USD", 3],
-    ["XRP-USD", "XRP/USD", 5],
-    ["DOGE-USD", "DOGE/USD", 5],
-    ["ADA-USD", "ADA/USD", 5],
-    ["AVAX-USD", "AVAX/USD", 4],
-    ["LINK-USD", "LINK/USD", 4],
-  ].map(([ps, display, prec]) =>
-    crypto("coinbase", ps as string, display as string, `${display} · Coinbase spot`, prec as number, "spot"),
-  ),
-  ...[
-    ["XBTUSD", "BTC/USD", 1],
-    ["ETHUSD", "ETH/USD", 2],
-    ["SOLUSD", "SOL/USD", 3],
-    ["XRPUSD", "XRP/USD", 5],
-    ["ADAUSD", "ADA/USD", 5],
-    ["DOGEUSD", "DOGE/USD", 5],
-  ].map(([ps, display, prec]) =>
-    crypto("kraken", ps as string, display as string, `${display} · Kraken spot`, prec as number, "spot"),
-  ),
+  ...COINM.map(([ps, prec]) => {
+    const coin = ps.replace("USD_PERP", "");
+    const usd = coin === "BTC" ? 100 : 10;
+    return crypto(
+      "binance-coinm",
+      ps,
+      `${coin}/USD`,
+      `${coin} / USD perpetual · Binance COIN-M`,
+      prec,
+      "perpetual",
+      perpContract(`${coin}-margined, inverse`, `${usd} USD per contract (volume shown in ${coin})`),
+      usd,
+    );
+  }),
+  ...(
+    [
+      ["BTC-USD", "BTC/USD", 2],
+      ["ETH-USD", "ETH/USD", 2],
+      ["SOL-USD", "SOL/USD", 3],
+      ["XRP-USD", "XRP/USD", 5],
+      ["DOGE-USD", "DOGE/USD", 5],
+      ["ADA-USD", "ADA/USD", 5],
+      ["AVAX-USD", "AVAX/USD", 4],
+      ["LINK-USD", "LINK/USD", 4],
+    ] as Array<[string, string, number]>
+  ).map(([ps, display, prec]) => crypto("coinbase", ps, display, `${display} · Coinbase spot`, prec, "spot")),
+  ...(
+    [
+      ["XBTUSD", "BTC/USD", 1],
+      ["ETHUSD", "ETH/USD", 2],
+      ["SOLUSD", "SOL/USD", 3],
+      ["XRPUSD", "XRP/USD", 5],
+      ["ADAUSD", "ADA/USD", 5],
+      ["DOGEUSD", "DOGE/USD", 5],
+    ] as Array<[string, string, number]>
+  ).map(([ps, display, prec]) => crypto("kraken", ps, display, `${display} · Kraken spot`, prec, "spot")),
+];
+
+const CFD_NOTE =
+  "OANDA CFD: a broker price on the underlying, NOT the exchange futures contract. Only available if your OANDA division offers it.";
+
+const MONTHLY_SERIES: Array<[string, string, "metal" | "agriculture", string]> = [
+  ["COPPER", "Copper", "metal", "USD per metric ton"],
+  ["WHEAT", "Wheat", "agriculture", "USD per metric ton"],
+  ["CORN", "Corn", "agriculture", "USD per metric ton"],
+  ["COTTON", "Cotton", "agriculture", "US cents per pound"],
+  ["SUGAR", "Sugar", "agriculture", "US cents per pound"],
+  ["COFFEE", "Coffee", "agriculture", "US cents per pound"],
 ];
 
 export const COMMODITY_INSTRUMENTS: Instrument[] = [
-  commodity("XAU/USD", "Gold spot", "metal", 2, "XAU_USD", "XAU/USD", 1, "Spot gold (XAU/USD) reference price. Not COMEX GC futures."),
-  commodity("XAG/USD", "Silver spot", "metal", 3, "XAG_USD", "XAG/USD", 1, "Spot silver. Not COMEX SI futures."),
-  commodity("XPT/USD", "Platinum spot", "metal", 2, "XPT_USD", "XPT/USD", 1),
-  commodity("XPD/USD", "Palladium spot", "metal", 2, "XPD_USD", "XPD/USD", 1),
-  commodity("XCU/USD", "Copper", "metal", 4, "XCU_USD", "XCU/USD", 1),
-  commodity("WTI/USD", "WTI Crude Oil", "energy", 3, "WTICO_USD", "WTI/USD", 1, "WTI CFD/reference price. Not NYMEX CL futures."),
-  commodity("Brent/USD", "Brent Crude Oil", "energy", 3, "BCO_USD", "BRENT/USD", 1),
-  commodity("NG/USD", "Natural Gas", "energy", 4, "NATGAS_USD", "NG/USD", 1),
-  commodity("HO/USD", "Heating Oil", "energy", 4, "HEATINGOIL_USD", "HO/USD", 1),
-  commodity("Wheat/USD", "Wheat", "agriculture", 3, "WHEAT_USD", "WHEAT/USD", 1),
-  commodity("Corn/USD", "Corn", "agriculture", 3, "CORN_USD", "CORN/USD", 1),
-  commodity("Soybean/USD", "Soybeans", "agriculture", 3, "SOYBN_USD", "SOYBEAN/USD", 1),
-  commodity("Coffee/USD", "Coffee", "agriculture", 4, "COFFEE_USD", "COFFEE/USD", 1),
-  commodity("Sugar/USD", "Sugar", "agriculture", 4, "SUGAR_USD", "SUGAR/USD", 1),
-  commodity("Cocoa/USD", "Cocoa", "agriculture", 2, "COCOA_USD", "COCOA/USD", 1),
-  commodity("Cotton/USD", "Cotton", "agriculture", 4, "COTTON_USD", "COTTON/USD", 1),
+  // Metals — spot, USD per troy ounce
+  commodity(
+    "XAU/USD",
+    "Gold spot",
+    "metal",
+    2,
+    [
+      oandaCfd("XAU_USD"),
+      { provider: "alphavantage", symbol: "METAL:XAU", kind: "reference", label: "Alpha Vantage gold spot/history (end of day)" },
+      { provider: "twelvedata", symbol: "XAU/USD", kind: "reference", label: "Twelve Data gold spot (paid Grow plan)" },
+    ],
+    "Spot gold, USD per troy ounce. Not COMEX GC futures. Free sources: OANDA practice (CFD) or Alpha Vantage (end of day).",
+  ),
+  commodity(
+    "XAG/USD",
+    "Silver spot",
+    "metal",
+    3,
+    [
+      oandaCfd("XAG_USD"),
+      { provider: "alphavantage", symbol: "METAL:XAG", kind: "reference", label: "Alpha Vantage silver spot/history (end of day)" },
+      { provider: "twelvedata", symbol: "XAG/USD", kind: "reference", label: "Twelve Data silver spot (paid Grow plan)" },
+    ],
+    "Spot silver, USD per troy ounce. Not COMEX SI futures.",
+  ),
+  commodity("XPT/USD", "Platinum spot", "metal", 2, [oandaCfd("XPT_USD")], `Platinum, USD/oz. ${CFD_NOTE} No free alternative source found.`),
+  commodity("XPD/USD", "Palladium spot", "metal", 2, [oandaCfd("XPD_USD")], `Palladium, USD/oz. ${CFD_NOTE} No free alternative source found.`),
+  commodity("XCU/USD", "Copper (CFD)", "metal", 4, [oandaCfd("XCU_USD")], `Copper, USD per pound. ${CFD_NOTE}`),
+  // Energy CFDs
+  commodity("WTI/USD", "WTI Crude Oil (CFD)", "energy", 3, [oandaCfd("WTICO_USD")], `${CFD_NOTE} Not NYMEX CL.`),
+  commodity("Brent/USD", "Brent Crude Oil (CFD)", "energy", 3, [oandaCfd("BCO_USD")], `${CFD_NOTE} Not ICE Brent futures.`),
+  commodity("NG/USD", "Natural Gas (CFD)", "energy", 4, [oandaCfd("NATGAS_USD")], `${CFD_NOTE} Not NYMEX NG.`),
+  commodity("HO/USD", "Heating Oil", "energy", 4, [], "DATA NOT AVAILABLE FROM CONFIGURED FREE PROVIDERS: no free heating-oil feed was found."),
+  // Energy reference series (EIA via Alpha Vantage; one value per day)
+  commodity(
+    "WTI·EIA",
+    "WTI Crude, EIA spot (daily)",
+    "energy",
+    2,
+    [{ provider: "alphavantage", symbol: "SERIES:WTI", kind: "reference", label: "EIA Cushing WTI spot price (daily, single value)" }],
+    "U.S. EIA spot price, USD per barrel, one value per day. Not a futures or CFD price.",
+    "commodity:WTI_EIA",
+  ),
+  commodity(
+    "Brent·EIA",
+    "Brent Crude, EIA spot (daily)",
+    "energy",
+    2,
+    [{ provider: "alphavantage", symbol: "SERIES:BRENT", kind: "reference", label: "EIA Europe Brent spot price (daily, single value)" }],
+    "U.S. EIA spot price, USD per barrel, one value per day. Not ICE futures.",
+    "commodity:BRENT_EIA",
+  ),
+  commodity(
+    "NG·HenryHub",
+    "Natural Gas, Henry Hub spot (daily)",
+    "energy",
+    3,
+    [{ provider: "alphavantage", symbol: "SERIES:NATURAL_GAS", kind: "reference", label: "EIA Henry Hub spot (daily, single value)" }],
+    "Henry Hub spot, USD per MMBtu, one value per day. Not NYMEX NG futures.",
+    "commodity:NATGAS_EIA",
+  ),
+  // Agriculture CFDs
+  commodity("Wheat/USD", "Wheat (CFD)", "agriculture", 3, [oandaCfd("WHEAT_USD")], CFD_NOTE),
+  commodity("Corn/USD", "Corn (CFD)", "agriculture", 3, [oandaCfd("CORN_USD")], CFD_NOTE),
+  commodity("Soybean/USD", "Soybeans (CFD)", "agriculture", 3, [oandaCfd("SOYBN_USD")], CFD_NOTE),
+  commodity("Sugar/USD", "Sugar (CFD)", "agriculture", 4, [oandaCfd("SUGAR_USD")], CFD_NOTE),
+  commodity("Cocoa/USD", "Cocoa", "agriculture", 2, [], "DATA NOT AVAILABLE FROM CONFIGURED FREE PROVIDERS: no free cocoa feed was found."),
+  // Monthly global benchmark prices (IMF via Alpha Vantage)
+  ...MONTHLY_SERIES.map(([fn, name, cat, unit]) =>
+    commodity(
+      `${name}·Global`,
+      `${name}, global price (monthly)`,
+      cat,
+      2,
+      [
+        {
+          provider: "alphavantage",
+          symbol: `SERIES:${fn}`,
+          kind: "reference",
+          label: `Global price of ${name.toLowerCase()} (monthly, ${unit})`,
+        },
+      ],
+      `Monthly global benchmark price (${unit}). Monthly frequency only: use the 1M timeframe. Not a futures price.`,
+      `commodity:${fn}_GLOBAL_M`,
+    ),
+  ),
 ];
 
 export const ALL_INSTRUMENTS: Instrument[] = [...FOREX_INSTRUMENTS, ...CRYPTO_INSTRUMENTS, ...COMMODITY_INSTRUMENTS];
@@ -219,11 +385,13 @@ export function instrumentsFor(assetClass: AssetClass): Instrument[] {
 
 export function searchInstruments(query: string, assetClass?: AssetClass): Instrument[] {
   const q = query.trim().toUpperCase();
-  if (!q) return ALL_INSTRUMENTS;
+  if (!q) return assetClass ? instrumentsFor(assetClass) : ALL_INSTRUMENTS;
+  const compact = q.replace(/[^A-Z0-9]/g, "");
   return ALL_INSTRUMENTS.filter((i) => {
     if (assetClass && i.assetClass !== assetClass) return false;
     return (
       i.symbol.toUpperCase().includes(q) ||
+      (compact.length > 1 && i.symbol.toUpperCase().replace(/[^A-Z0-9]/g, "").includes(compact)) ||
       i.name.toUpperCase().includes(q) ||
       i.id.toUpperCase().includes(q) ||
       (i.exchange ?? "").toUpperCase().includes(q)
@@ -231,13 +399,14 @@ export function searchInstruments(query: string, assetClass?: AssetClass): Instr
   });
 }
 
-/** Resolves which configured source should serve an instrument. */
-export function preferredSource(
-  instrument: Instrument,
-  isConfigured: (p: string) => boolean,
-): { provider: string; symbol: string; kind: string } | null {
-  const configured = instrument.sources.find((s) => isConfigured(s.provider));
-  if (configured) return configured;
+/** First source whose provider is ready, in catalogue preference order. */
+export function preferredSource(instrument: Instrument, isConfigured: (p: string) => boolean): InstrumentSource | null {
+  return instrument.sources.find((s) => isConfigured(s.provider)) ?? null;
+}
+
+/** Source-specific timeframe restrictions (e.g. monthly-only reference series). */
+export function sourceTimeframes(source: InstrumentSource): string[] | null {
+  if (source.provider === "alphavantage" && /^SERIES:(COPPER|WHEAT|CORN|COTTON|SUGAR|COFFEE)$/.test(source.symbol)) return ["1M"];
   return null;
 }
 

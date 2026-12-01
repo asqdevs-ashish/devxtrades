@@ -1,0 +1,108 @@
+import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { closeDb, databasePath, getDb, migrate } from "./db";
+import { readState, writeState, STATE_SLICES } from "./appState";
+import { invalidateProviderConfig } from "./credentials";
+
+/**
+ * Backup / restore / export / reset. Backups are consistent online copies made with SQLite's backup API and
+ * stored in `data/backups/`. Provider credentials inside a backup stay encrypted, so restoring on another PC
+ * also needs the same APP_ENCRYPTION_KEY from `.env.local`.
+ */
+export function backupDir(): string {
+  return resolve(dirname(databasePath()), "backups");
+}
+
+const SAFE_NAME = /^devxtrades-[0-9TZ\-]+(-[a-z0-9-]+)?\.db$/;
+
+export async function createBackup(label = ""): Promise<{ file: string; bytes: number }> {
+  const dir = backupDir();
+  mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const suffix = label ? `-${label.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 24)}` : "";
+  const file = join(dir, `devxtrades-${stamp}${suffix}.db`);
+  await sqliteBackup(getDb(), file);
+  return { file: basename(file), bytes: statSync(file).size };
+}
+
+export function listBackups(): Array<{ file: string; bytes: number; createdAt: number }> {
+  const dir = backupDir();
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => SAFE_NAME.test(f))
+    .map((f) => {
+      const s = statSync(join(dir, f));
+      return { file: f, bytes: s.size, createdAt: s.mtimeMs };
+    })
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** Restores a backup file from data/backups (takes a safety backup of the current DB first). */
+export async function restoreBackup(file: string): Promise<{ restored: string; safetyBackup: string }> {
+  if (!SAFE_NAME.test(file)) throw new Error("Invalid backup file name");
+  const source = join(backupDir(), file);
+  if (!existsSync(source)) throw new Error("Backup not found");
+  // Validate before touching the live database.
+  const probe = new DatabaseSync(source, { readOnly: true });
+  try {
+    const ok = probe.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='app_state'").get();
+    if (!ok) throw new Error("File is not a DEVXTRADES database");
+  } finally {
+    probe.close();
+  }
+  const safety = await createBackup("pre-restore");
+  const target = databasePath();
+  closeDb();
+  for (const ext of ["-wal", "-shm"]) if (existsSync(target + ext)) rmSync(target + ext);
+  const tmp = `${target}.restore-tmp`;
+  copyFileSync(source, tmp);
+  renameSync(tmp, target);
+  migrate(getDb());
+  invalidateProviderConfig();
+  return { restored: file, safetyBackup: safety.file };
+}
+
+/** Portable JSON export of personal data. Provider credentials are NOT included (only which providers exist). */
+export function exportPersonalData() {
+  const db = getDb();
+  const providers = db.prepare("SELECT provider, enabled, environment FROM provider_config").all();
+  const history = db.prepare("SELECT * FROM alert_history ORDER BY triggered_at DESC LIMIT 5000").all();
+  return {
+    app: "DEVXTRADES",
+    format: 1,
+    exportedAt: new Date().toISOString(),
+    workspace: readState(),
+    alertHistory: history,
+    providers,
+    note: "API keys are intentionally excluded. Re-enter them in Settings → Data Providers after importing.",
+  };
+}
+
+export function importPersonalData(payload: unknown): { slices: number } {
+  const p = payload as { app?: string; workspace?: { state?: Record<string, unknown>; version?: number } };
+  if (p?.app !== "DEVXTRADES" || !p.workspace?.state || typeof p.workspace.state !== "object") {
+    throw new Error("Not a DEVXTRADES export file");
+  }
+  const allowed = new Set<string>(STATE_SLICES);
+  const filtered = Object.fromEntries(Object.entries(p.workspace.state).filter(([k]) => allowed.has(k)));
+  const res = writeState(filtered, p.workspace.version ?? 1);
+  return { slices: res.written };
+}
+
+/** Clears personal data. Credentials are kept unless `includeCredentials`. A backup is taken first. */
+export async function resetApplication(includeCredentials: boolean): Promise<{ safetyBackup: string }> {
+  const safety = await createBackup("pre-reset");
+  const db = getDb();
+  db.exec("BEGIN");
+  try {
+    db.exec("DELETE FROM app_state; DELETE FROM alerts; DELETE FROM alert_history; DELETE FROM candle_cache;");
+    if (includeCredentials) db.exec("DELETE FROM provider_credentials; DELETE FROM provider_config; DELETE FROM push_subscriptions;");
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  invalidateProviderConfig();
+  return { safetyBackup: safety.file };
+}

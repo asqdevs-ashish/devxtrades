@@ -1,5 +1,7 @@
-import { aggregateCandles, timeframeSeconds } from "@/lib/market/timeframes";
+import { aggregateCandles, planTimeframe, timeframeSeconds } from "@/lib/market/timeframes";
+import { ProviderError } from "@/lib/market/types";
 import type { Candle, Instrument, MarketDataAdapter, ProviderId, QuotePayload } from "@/lib/market/types";
+import { isProviderReady, missingCredentials } from "@/server/credentials";
 import { fetchJson, num } from "./http";
 
 const BASE = "https://api.kraken.com/0/public";
@@ -39,11 +41,11 @@ export class KrakenAdapter implements MarketDataAdapter {
   };
 
   isConfigured(): boolean {
-    return process.env.KRAKEN_ENABLED !== "false";
+    return isProviderReady("kraken");
   }
 
   missingConfig(): string[] {
-    return this.isConfigured() ? [] : ["KRAKEN_ENABLED is set to false"];
+    return missingCredentials("kraken");
   }
 
   private intervalFor(timeframe: string): { interval: number; native: boolean } {
@@ -57,15 +59,9 @@ export class KrakenAdapter implements MarketDataAdapter {
       "1D": 1440,
       "1W": 10080,
     };
-    if (map[timeframe]) return { interval: map[timeframe], native: true };
-    const target = timeframeSeconds(timeframe) / 60;
-    if (target <= 1) return { interval: 1, native: false };
-    if (target <= 5) return { interval: 1, native: false };
-    if (target <= 15) return { interval: 5, native: false };
-    if (target <= 60) return { interval: 15, native: false };
-    if (target <= 240) return { interval: 60, native: false };
-    if (target <= 1440) return { interval: 240, native: false };
-    return { interval: 1440, native: false };
+    const plan = planTimeframe("kraken", timeframe);
+    if (!plan) throw new ProviderError("kraken", `Timeframe ${timeframe} is not available from Kraken`, "BAD_REQUEST");
+    return { interval: map[plan.base], native: plan.native };
   }
 
   async fetchCandles({

@@ -17,3 +17,5 @@ npm-debug.log*
 .idea/
 .vscode/*
 !.vscode/extensions.json
+# DEVXTRADES local database + backups (personal data, encrypted keys)
+data/

@@ -148,10 +148,12 @@ export function Modal({
 const STATUS_META: Record<FeedStatus, { label: string; color: string }> = {
   live: { label: "LIVE", color: "var(--up)" },
   delayed: { label: "DELAYED", color: "var(--warn)" },
+  historical: { label: "HISTORICAL", color: "var(--accent)" },
+  rate_limited: { label: "RATE LIMITED", color: "var(--down)" },
   stale: { label: "STALE", color: "var(--warn)" },
   closed: { label: "CLOSED", color: "var(--text-muted)" },
   connecting: { label: "CONNECTING", color: "var(--accent)" },
-  disconnected: { label: "OFFLINE", color: "var(--down)" },
+  disconnected: { label: "DISCONNECTED", color: "var(--down)" },
   error: { label: "ERROR", color: "var(--down)" },
   not_configured: { label: "NOT CONFIGURED", color: "var(--warn)" },
   demo: { label: "DEMO", color: "#a78bfa" },
