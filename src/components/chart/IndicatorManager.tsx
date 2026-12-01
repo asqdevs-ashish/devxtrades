@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { INDICATORS, defaultParams } from "@/lib/indicators";
-import { DEFAULT_EMAS, type IndicatorConfig } from "@/store/useAppStore";
+import { DEFAULT_EMAS, useAppStore, type IndicatorConfig } from "@/store/useAppStore";
 import { Btn, Modal, NumberInput, Select } from "../ui";
 import { Icon } from "../icons";
 
@@ -17,7 +17,9 @@ export function IndicatorManager({
   onUpdate,
   onRemove,
   onToggle,
+  chartKey,
 }: {
+  chartKey: string;
   open: boolean;
   onClose: () => void;
   configs: IndicatorConfig[];
@@ -30,6 +32,15 @@ export function IndicatorManager({
   const [category, setCategory] = useState<(typeof CATEGORIES)[number] | "All">("All");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [customLength, setCustomLength] = useState(34);
+  const [templateName, setTemplateName] = useState("");
+  const indicatorTemplates = useAppStore((s) => s.indicatorTemplates);
+  const chartTemplates = useAppStore((s) => s.chartTemplates);
+  const saveIndicatorTemplate = useAppStore((s) => s.saveIndicatorTemplate);
+  const applyIndicatorTemplate = useAppStore((s) => s.applyIndicatorTemplate);
+  const deleteIndicatorTemplate = useAppStore((s) => s.deleteIndicatorTemplate);
+  const saveChartTemplate = useAppStore((s) => s.saveChartTemplate);
+  const applyChartTemplate = useAppStore((s) => s.applyChartTemplate);
+  const deleteChartTemplate = useAppStore((s) => s.deleteChartTemplate);
 
   const filtered = useMemo(
     () =>
@@ -46,6 +57,63 @@ export function IndicatorManager({
   return (
     <Modal open={open} onClose={onClose} title="Indicators & studies" width="860px">
       <div className="flex flex-col gap-4">
+        <div className="rounded-md border border-[var(--border)] bg-[var(--panel-2)] p-3" data-testid="templates">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <h4 className="mr-auto text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">Templates</h4>
+            <input
+              className="input w-44"
+              placeholder="Template name"
+              aria-label="Template name"
+              value={templateName}
+              onChange={(e) => setTemplateName(e.target.value)}
+            />
+            <Btn
+              onClick={() => {
+                saveIndicatorTemplate(templateName || "EMA set", chartKey);
+                setTemplateName("");
+              }}
+              title="Save the current indicators (e.g. your EMA set) as a reusable template"
+            >
+              Save indicators
+            </Btn>
+            <Btn
+              onClick={() => {
+                saveChartTemplate(templateName || "Chart template", chartKey);
+                setTemplateName("");
+              }}
+              title="Save chart type, scale, panes and indicators as a chart template"
+            >
+              Save chart template
+            </Btn>
+          </div>
+          {indicatorTemplates.length || chartTemplates.length ? (
+            <div className="flex flex-wrap gap-1.5">
+              {indicatorTemplates.map((t) => (
+                <span key={t.id} className="inline-flex items-center overflow-hidden rounded border border-[var(--border)] text-[11px]">
+                  <button className="px-2 py-1 hover:bg-[var(--chip)]" onClick={() => applyIndicatorTemplate(t.id, chartKey)} title="Apply indicators">
+                    {t.name} <span className="text-[var(--text-muted)]">({t.configs.length})</span>
+                  </button>
+                  <button className="px-1.5 py-1 text-[var(--text-muted)] hover:text-[var(--down)]" onClick={() => deleteIndicatorTemplate(t.id)} aria-label={`Delete template ${t.name}`}>
+                    ×
+                  </button>
+                </span>
+              ))}
+              {chartTemplates.map((t) => (
+                <span key={t.id} className="inline-flex items-center overflow-hidden rounded border border-[var(--accent)]/40 text-[11px]">
+                  <button className="px-2 py-1 hover:bg-[var(--chip)]" onClick={() => applyChartTemplate(t.id, chartKey)} title="Apply chart template">
+                    <Icon name="chart" size={11} className="mr-1 inline" />
+                    {t.name}
+                  </button>
+                  <button className="px-1.5 py-1 text-[var(--text-muted)] hover:text-[var(--down)]" onClick={() => deleteChartTemplate(t.id)} aria-label={`Delete chart template ${t.name}`}>
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[11px] text-[var(--text-muted)]">No templates yet. Set up your EMAs, then save them here to reuse on any chart.</p>
+          )}
+        </div>
         <div className="rounded-md border border-[var(--border)] bg-[var(--panel-2)] p-3">
           <div className="mb-2 flex items-center justify-between">
             <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">

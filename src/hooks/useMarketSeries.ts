@@ -135,6 +135,20 @@ export function useMarketSeries(
       descriptor.volumeField,
     );
     streamClient.connect();
+    // USD-M futures publish book tickers on a separate route.
+    const bookClient = descriptor.bookUrl
+      ? new BinanceStream(
+          descriptor.bookUrl,
+          () => undefined,
+          (bid, ask) => {
+            setQuote((prev) =>
+              prev ? { ...prev, bid, ask, price: (bid + ask) / 2, receivedAt: Date.now(), status: "live" } : prev,
+            );
+            lastMessageRef.current = Date.now();
+          },
+        )
+      : null;
+    bookClient?.connect();
 
     const watchdog = setInterval(() => {
       const staleFor = Date.now() - lastMessageRef.current;
@@ -146,6 +160,7 @@ export function useMarketSeries(
     return () => {
       clearInterval(watchdog);
       streamClient.close();
+      bookClient?.close();
     };
   }, [descriptor]);
 

@@ -154,7 +154,7 @@ export function StatusPage() {
             <li>Coinbase and Kraken data is REST-polled (no browser stream implemented for them).</li>
             <li>Binance spot/futures use browser WebSockets with automatic reconnect and 21h rotation.</li>
             <li>Forex/commodity real-time requires OANDA or Twelve Data credentials.</li>
-            <li>Alerts evaluate every 20s while this app is open; Web Push needs a server worker (not included).</li>
+            <li>Alerts are evaluated server-side every 30s while the DEVXTRADES process runs; Web Push needs `npm run vapid`.</li>
           </ul>
         </div>
         <div className="rounded-md border border-[var(--border)] p-3 text-[11px] leading-relaxed">

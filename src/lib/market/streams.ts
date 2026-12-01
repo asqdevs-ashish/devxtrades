@@ -14,13 +14,20 @@ export interface LiveStream {
   bucketSeconds: number | null;
   /** COIN-M klines report contracts in `v`; base-asset volume is in `q`. */
   volumeField: "v" | "q";
+  /** Separate socket for the book ticker when the venue splits stream routes (USD-M futures). */
+  bookUrl?: string;
 }
 
+/**
+ * Observed 2026-12-01: Binance USD-M futures no longer push klines on the legacy fstream `/stream` route; klines
+ * arrive on `/market/stream` and book tickers on `/public/stream`. Spot and COIN-M still use `/stream`.
+ */
 const WS_BASE: Record<LiveStream["provider"], string> = {
   binance: "wss://stream.binance.com:9443/stream",
-  "binance-futures": "wss://fstream.binance.com/stream",
+  "binance-futures": "wss://fstream.binance.com/market/stream",
   "binance-coinm": "wss://dstream.binance.com/stream",
 };
+const USDM_BOOK_BASE = "wss://fstream.binance.com/public/stream";
 
 export function liveStreamFor(instrumentId: string, timeframe: string): LiveStream | null {
   const instrument = getInstrument(instrumentId);
@@ -32,9 +39,13 @@ export function liveStreamFor(instrumentId: string, timeframe: string): LiveStre
   if (!plan) return null;
   const symbol = source.symbol.toLowerCase();
   const interval = binanceInterval(plan.base);
-  const streams = [`${symbol}@kline_${interval}`, `${symbol}@bookTicker`];
+  const kline = `${symbol}@kline_${interval}`;
+  const book = `${symbol}@bookTicker`;
+  const split = provider === "binance-futures";
+  const streams = [kline, book];
   return {
-    url: `${WS_BASE[provider]}?streams=${streams.join("/")}`,
+    url: `${WS_BASE[provider]}?streams=${split ? kline : streams.join("/")}`,
+    bookUrl: split ? `${USDM_BOOK_BASE}?streams=${book}` : undefined,
     provider,
     streams,
     baseInterval: plan.base,

@@ -366,7 +366,11 @@ export function ChartPanel({
         {quote && Number.isFinite(quote.bid ?? NaN) ? (
           <span className="num hidden text-[10px] text-[var(--text-muted)] sm:inline">
             B {quote.bid?.toFixed(precision)} · A {quote.ask?.toFixed(precision)} ·{" "}
-            {quote.bid && quote.ask ? ((quote.ask - quote.bid) / (instrument?.pipSize ?? 1)).toFixed(1) : "—"} pips
+            {quote.bid && quote.ask
+              ? instrument?.pipSize
+                ? `${((quote.ask - quote.bid) / instrument.pipSize).toFixed(1)} pips`
+                : `spread ${(quote.ask - quote.bid).toFixed(precision)}`
+              : "—"}
           </span>
         ) : null}
         <div className="ml-auto flex items-center gap-2">
@@ -672,6 +676,7 @@ export function ChartPanel({
         onUpdate={(id, patch) => updateIndicator(key, id, patch)}
         onRemove={(id) => removeIndicator(key, id)}
         onToggle={(id) => toggleIndicator(key, id)}
+        chartKey={key}
       />
 
       {showMobileTools ? (

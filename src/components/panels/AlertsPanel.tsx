@@ -104,7 +104,7 @@ export function AlertsPanel({ defaultInstrumentId, defaultTimeframe }: { default
       expiresAt: null,
     };
     upsertAlert(alert);
-    toast("Alert created", `${alert.name} — evaluated every 20s while the app is open`, "info");
+    toast("Alert created", `${alert.name}: checked by the server every 30s`, "info");
     setName("");
     setRows([newRow(`r${Date.now()}`)]);
   };
@@ -118,7 +118,7 @@ export function AlertsPanel({ defaultInstrumentId, defaultTimeframe }: { default
     updateSettings({ notificationsEnabled: perm === "granted" });
     toast(
       perm === "granted" ? "Browser notifications enabled" : "Notifications blocked",
-      perm === "granted" ? "Alerts will also appear as system notifications while the app is open." : "You can re-enable them in browser settings.",
+      perm === "granted" ? "Alerts will also appear as system notifications while DEVXTRADES is open. For alerts with the app closed, enable Web Push in Settings." : "You can re-enable them in browser settings.",
       perm === "granted" ? "up" : "warn",
     );
   };
@@ -297,8 +297,9 @@ export function AlertsPanel({ defaultInstrumentId, defaultTimeframe }: { default
           </Btn>
         </div>
         <p className="mt-3 text-[10px] leading-relaxed text-[var(--text-muted)]">
-          Alerts are evaluated by this client every 20 seconds while the app is open. Web Push, email and webhook
-          delivery require the server-side worker (not included in this build) — see KNOWN_LIMITATIONS.md.
+          Alerts are evaluated by the DEVXTRADES server process every 30 seconds, also while no browser tab is open.
+          They pause while the Node process is stopped or Windows sleeps. Delivery: in-app, desktop notification, and Web
+          Push once enabled in Settings → Notifications. Email/webhook delivery is not implemented.
         </p>
       </div>
 

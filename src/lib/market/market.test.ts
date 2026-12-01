@@ -75,6 +75,10 @@ describe("live bucket aggregation (stream)", () => {
     expect(liveStreamFor("crypto:binance:BTCUSDT", "1D")?.streams[0]).toBe("btcusdt@kline_1d");
     expect(liveStreamFor("crypto:binance-coinm:BTCUSD_PERP", "1h")).toMatchObject({ provider: "binance-coinm", volumeField: "q" });
     expect(liveStreamFor("forex:EUR_USD", "1h")).toBeNull();
+    // USD-M futures: klines on /market, book ticker on /public (two sockets).
+    const usdm = liveStreamFor("crypto:binance-futures:BTCUSDT", "1m")!;
+    expect(usdm.url).toBe("wss://fstream.binance.com/market/stream?streams=btcusdt@kline_1m");
+    expect(usdm.bookUrl).toBe("wss://fstream.binance.com/public/stream?streams=btcusdt@bookTicker");
   });
 });
 
