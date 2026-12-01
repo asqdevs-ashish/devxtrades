@@ -25,6 +25,14 @@ const BOTTOM_TABS: Array<{ value: BottomTab; label: string }> = [
   { value: "data", label: "Data & health" },
 ];
 
+function readLocal(key: string): string | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 export function Workspace() {
   const slots = useAppStore((s) => s.slots);
   const activeSlot = useAppStore((s) => s.activeSlot);
@@ -36,21 +44,14 @@ export function Workspace() {
   const positions = useAppStore((s) => s.paper.positions);
 
   const [bottomTab, setBottomTab] = useState<BottomTab>("alerts");
-  const [bottomOpen, setBottomOpen] = useState(true);
-  const [panelH, setPanelH] = useState(220);
+  // Bottom panel height/open state: remembered per device; default about a quarter of the window.
+  const [bottomOpen, setBottomOpen] = useState(() => readLocal("devxtrades:bottom-open") !== "0");
+  const [panelH, setPanelH] = useState(() => {
+    const saved = Number(readLocal("devxtrades:bottom-h"));
+    if (saved > 80) return saved;
+    return typeof window === "undefined" ? 220 : Math.round(Math.min(300, Math.max(150, window.innerHeight * 0.24)));
+  });
   const dragRef = useRef<{ startY: number; startH: number } | null>(null);
-
-  // Bottom panel height: remembered per device; default about a quarter of the window.
-  useEffect(() => {
-    try {
-      const saved = Number(localStorage.getItem("devxtrades:bottom-h"));
-      const open = localStorage.getItem("devxtrades:bottom-open");
-      setPanelH(saved > 80 ? saved : Math.round(Math.min(300, Math.max(150, window.innerHeight * 0.24))));
-      if (open === "0") setBottomOpen(false);
-    } catch {
-      /* defaults */
-    }
-  }, []);
   useEffect(() => {
     try {
       localStorage.setItem("devxtrades:bottom-h", String(panelH));

@@ -3,11 +3,17 @@ import { defineConfig, devices } from "@playwright/test";
 const PORT = process.env.PLAYWRIGHT_PORT ?? "3211";
 const BASE_URL = process.env.BASE_URL ?? `http://127.0.0.1:${PORT}`;
 
+/**
+ * E2E runs against an isolated SQLite file (data/e2e-test.db) so it never touches your real
+ * data/devxtrades.db. The database is recreated per run by scripts/e2e-reset.mjs.
+ * Runs against a production build (next build + next start), which is how the installed PWA runs.
+ */
 export default defineConfig({
   testDir: "./e2e",
-  timeout: 60_000,
-  expect: { timeout: 10_000 },
+  timeout: 90_000,
+  expect: { timeout: 15_000 },
   fullyParallel: false,
+  workers: 1,
   retries: 0,
   reporter: [["list"]],
   use: {
@@ -22,9 +28,10 @@ export default defineConfig({
   webServer: process.env.BASE_URL
     ? undefined
     : {
-        command: `npm run dev -- --port ${PORT}`,
+        command: `node scripts/setup-env.mjs && node scripts/e2e-reset.mjs && npx next build && npx next start -H 127.0.0.1 -p ${PORT}`,
         url: BASE_URL,
-        reuseExistingServer: true,
-        timeout: 120_000,
+        reuseExistingServer: false,
+        timeout: 300_000,
+        env: { SQLITE_DATABASE_PATH: "data/e2e-test.db" },
       },
 });

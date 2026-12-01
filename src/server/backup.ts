@@ -11,7 +11,7 @@ import { invalidateProviderConfig } from "./credentials";
  * also needs the same APP_ENCRYPTION_KEY from `.env.local`.
  */
 export function backupDir(): string {
-  return resolve(dirname(databasePath()), "backups");
+  return resolve(/*turbopackIgnore: true*/ dirname(databasePath()), "backups");
 }
 
 const SAFE_NAME = /^devxtrades-[0-9TZ\-]+(-[a-z0-9-]+)?\.db$/;

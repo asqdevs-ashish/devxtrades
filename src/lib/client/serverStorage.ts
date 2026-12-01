@@ -114,8 +114,16 @@ export const serverStorage: StateStorage = {
     const cached = local?.getItem(name) ?? null;
     const pending = Boolean(local?.getItem(PENDING_KEY));
     const legacy = local?.getItem(LEGACY_KEY) ?? null;
+    // Offline: never wait for the server — the cached workspace is the only option.
+    if (typeof navigator !== "undefined" && navigator.onLine === false && (cached ?? legacy)) {
+      emit("offline");
+      return cached ?? legacy;
+    }
+    // Bounded wait: a stalled request must not keep the app on the loading screen.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
     try {
-      const res = await fetch("/api/v1/state", { cache: "no-store" });
+      const res = await fetch("/api/v1/state", { cache: "no-store", signal: controller.signal });
       if (res.ok) {
         const data = (await res.json()) as { state: Record<string, unknown>; version: number; updatedAt: number | null };
         if (pending && cached) {
@@ -137,6 +145,8 @@ export const serverStorage: StateStorage = {
       }
     } catch {
       emit("offline");
+    } finally {
+      clearTimeout(timer);
     }
     return cached ?? legacy;
   },

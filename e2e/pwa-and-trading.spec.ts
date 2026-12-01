@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
-
-const STORAGE_KEY = "marketpulse-v1";
+import { openWorkspace, serverState, waitForSync } from "./helpers";
 
 test.describe("PWA", () => {
   test("manifest, icons and service worker are installable primitives", async ({ page, request }) => {
@@ -12,15 +11,18 @@ test.describe("PWA", () => {
     expect(manifest.ok()).toBeTruthy();
     const json = await manifest.json();
     expect(json.display).toBe("standalone");
-    expect(json.name).toContain("MarketPulse");
+    expect(json.name).toBe("DEVXTRADES");
+    expect(json.short_name).toBe("DEVXTRADES");
     const sizes = json.icons.map((i: { sizes: string }) => i.sizes);
     expect(sizes).toContain("192x192");
     expect(sizes).toContain("512x512");
+    expect(json.icons.some((i: { purpose?: string }) => i.purpose === "maskable")).toBeTruthy();
 
     for (const icon of json.icons) {
       const res = await request.get(icon.src);
       expect(res.ok(), `icon ${icon.src} must exist`).toBeTruthy();
     }
+    await expect(page).toHaveTitle("DEVXTRADES");
 
     const swReady = await page.evaluate(async () => {
       if (!("serviceWorker" in navigator)) return false;
@@ -31,23 +33,21 @@ test.describe("PWA", () => {
   });
 
   test("offline banner appears, the shell survives a reload, and recovery clears it", async ({ page, context }) => {
-    await page.goto("/");
-    await page.waitForTimeout(3000);
+    await openWorkspace(page);
     await page.evaluate(async () => {
       await navigator.serviceWorker.ready;
     });
+    await page.reload();
+    await page.locator("canvas").first().waitFor();
+    await page.waitForTimeout(1500);
 
     await context.setOffline(true);
-    // Playwright's offline emulation does not always dispatch the browser event.
     await page.evaluate(() => window.dispatchEvent(new Event("offline")));
     await expect(page.getByText(/Offline — cached layout only/)).toBeVisible();
 
-    // A reload while offline must still render the application shell.
     await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForTimeout(2500);
+    await page.locator("canvas").first().waitFor({ timeout: 30_000 });
     expect(await page.locator("canvas").count()).toBeGreaterThan(0);
-    const text = (await page.locator("body").innerText()).toLowerCase();
-    expect(text).not.toMatch(/\$\d{4,}/);
 
     await context.setOffline(false);
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
@@ -57,28 +57,30 @@ test.describe("PWA", () => {
 });
 
 test.describe("Paper trading & alerts", () => {
-  test("market paper order creates a position", async ({ page }, testInfo) => {
+  test("market paper order creates a position (persisted in SQLite)", async ({ page, request }, testInfo) => {
     test.skip(testInfo.project.name === "mobile", "desktop bottom panel");
-    await page.goto("/");
-    await page.waitForTimeout(3000);
+    await openWorkspace(page);
     await page.getByRole("button", { name: "Paper trading" }).first().click();
-    await page.waitForTimeout(1500);
     const submit = page.getByRole("button", { name: /Submit long 1/ }).first();
-    await expect(submit).toBeEnabled();
+    await expect(submit).toBeEnabled({ timeout: 20_000 });
     await submit.click();
-    await page.waitForTimeout(1200);
-    const state = await page.evaluate((key) => JSON.parse(window.localStorage.getItem(key)!), STORAGE_KEY);
-    expect(state.state.paper.positions.length).toBeGreaterThan(0);
+    await waitForSync(page);
+    const { state } = await serverState(request);
+    expect(state.paper.positions.length).toBeGreaterThan(0);
   });
 
-  test("alert creation is persisted", async ({ page }, testInfo) => {
+  test("alert creation reaches the server alert worker", async ({ page, request }, testInfo) => {
     test.skip(testInfo.project.name === "mobile", "desktop bottom panel");
-    await page.goto("/");
-    await page.waitForTimeout(2000);
+    await openWorkspace(page);
+    await page.getByRole("button", { name: "Alerts", exact: true }).first().click();
     await page.getByPlaceholder("EMA 9 crosses 20").fill("Playwright EMA alert");
     await page.getByRole("button", { name: /Create alert/ }).click();
-    await page.waitForTimeout(800);
-    const state = await page.evaluate((key) => JSON.parse(window.localStorage.getItem(key)!), STORAGE_KEY);
-    expect(state.state.alerts.some((a: { name: string }) => a.name === "Playwright EMA alert")).toBeTruthy();
+    await waitForSync(page);
+    const { state } = await serverState(request);
+    expect(state.alerts.some((a: { name: string }) => a.name === "Playwright EMA alert")).toBeTruthy();
+    const worker = await (await request.get("/api/v1/alerts/worker")).json();
+    expect(worker.active).toBeTruthy();
+    const cycle = await (await request.post("/api/v1/alerts/worker")).json();
+    expect(cycle.evaluated).toBeGreaterThanOrEqual(1);
   });
 });

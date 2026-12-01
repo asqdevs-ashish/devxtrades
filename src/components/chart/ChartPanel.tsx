@@ -88,11 +88,25 @@ export function ChartPanel({
 
   const persistSoon = useCallback(
     (next: Drawing[]) => {
+      // Creating or deleting an object is one undo step: commit immediately (after any pending drag).
+      // Continuous changes (dragging / resizing) are debounced so a whole drag becomes a single step.
+      const base = pendingDrawings.current ?? useAppStore.getState().drawings[key] ?? [];
+      if (next.length !== base.length) {
+        if (persistTimer.current) {
+          clearTimeout(persistTimer.current);
+          persistTimer.current = null;
+        }
+        if (pendingDrawings.current) setDrawings(key, pendingDrawings.current);
+        pendingDrawings.current = null;
+        setDrawings(key, next);
+        return;
+      }
       pendingDrawings.current = next;
       if (persistTimer.current) return;
       persistTimer.current = setTimeout(() => {
         persistTimer.current = null;
         if (pendingDrawings.current) setDrawings(key, pendingDrawings.current);
+        pendingDrawings.current = null;
       }, 350);
     },
     [key, setDrawings],
@@ -235,7 +249,7 @@ export function ChartPanel({
     redoDrawings(key);
   }, [flushPending, redoDrawings, key]);
 
-  const canUndo = Boolean(history[key]?.past.length) || Boolean(pendingDrawings.current);
+  const canUndo = Boolean(history[key]?.past.length);
   const canRedo = Boolean(history[key]?.future.length);
 
   useEffect(() => {
@@ -624,13 +638,16 @@ export function ChartPanel({
             />
           ) : null}
           {!compact ? (
-            <div className="pointer-events-none absolute bottom-7 left-2 hidden items-center gap-3 text-[10px] text-[var(--text-muted)] md:flex">
+            <div className="pointer-events-none absolute left-2 top-9 hidden items-center gap-3 rounded bg-[var(--bg)]/70 px-1 text-[10px] text-[var(--text-muted)] lg:flex">
               <span>{candles.length} bars</span>
               <span>
                 {series?.provider} · {series?.providerSymbol}
               </span>
-              {series?.exchangeTs ? <span title="Provider timestamp of the latest bar">data {new Date(series.exchangeTs).toLocaleString()}</span> : null}
-              {series?.volumeNote ? <span title="What the volume pane represents">{series.volumeNote}</span> : null}
+              {series?.exchangeTs ? (
+                <span title={`Provider timestamp of the latest bar${series.volumeNote ? ` · Volume: ${series.volumeNote}` : ""}`}>
+                  data {new Date(series.exchangeTs).toLocaleTimeString()}
+                </span>
+              ) : null}
               <span>vol 24h {formatCompact(quote?.volume24h ?? null)}</span>
               {stream?.status === "open" ? <span style={{ color: "var(--up)" }}>stream connected</span> : null}
             </div>

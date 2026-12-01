@@ -10,7 +10,7 @@ import { MIGRATIONS } from "./migrations";
 export function databasePath(): string {
   const configured = process.env.SQLITE_DATABASE_PATH?.trim();
   if (configured === ":memory:") return configured;
-  return resolve(process.cwd(), configured || "data/devxtrades.db");
+  return resolve(/*turbopackIgnore: true*/ process.cwd(), configured || "data/devxtrades.db");
 }
 
 type Holder = { db?: DatabaseSync; path?: string };

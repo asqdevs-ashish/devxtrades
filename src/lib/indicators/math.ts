@@ -205,8 +205,10 @@ export function atr(candles: Candle[], len = 14): Series {
 export function rsi(values: number[], len = 14): Series {
   const out = blank(values.length);
   if (values.length <= len) return out;
-  const gains: number[] = [0];
-  const losses: number[] = [0];
+  // Price changes exist from bar 1 onward. Wilder seeds with the simple average of the first `len` changes, so
+  // the first RSI is at index `len` (bars 1..len). A dummy 0 for bar 0 would bias the seed.
+  const gains: number[] = [];
+  const losses: number[] = [];
   for (let i = 1; i < values.length; i++) {
     const diff = values[i] - values[i - 1];
     gains.push(Math.max(0, diff));
@@ -214,11 +216,11 @@ export function rsi(values: number[], len = 14): Series {
   }
   const avgGain = rma(gains, len);
   const avgLoss = rma(losses, len);
-  for (let i = 0; i < values.length; i++) {
-    const g = avgGain[i];
-    const l = avgLoss[i];
+  for (let k = 0; k < gains.length; k++) {
+    const g = avgGain[k];
+    const l = avgLoss[k];
     if (g === null || l === null) continue;
-    out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+    out[k + 1] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
   }
   return out;
 }
@@ -334,18 +336,24 @@ export function donchian(candles: Candle[], len = 20) {
 
 /** Wilder ADX with +DI / -DI. */
 export function adx(candles: Candle[], len = 14) {
-  const plusDM: number[] = [0];
-  const minusDM: number[] = [0];
+  // Wilder DMI: +DM, −DM and TR all need the previous bar, so they start at bar 1 (no dummy bar-0 values,
+  // which would bias the RMA seed). Shifted back into candle-aligned series below.
+  const shift = (s: Series): Series => [null, ...s];
+  const plusDM: number[] = [];
+  const minusDM: number[] = [];
+  const trRaw: number[] = [];
   for (let i = 1; i < candles.length; i++) {
     const up = candles[i].h - candles[i - 1].h;
     const down = candles[i - 1].l - candles[i].l;
     plusDM.push(up > down && up > 0 ? up : 0);
     minusDM.push(down > up && down > 0 ? down : 0);
+    const c = candles[i];
+    const pc = candles[i - 1].c;
+    trRaw.push(Math.max(c.h - c.l, Math.abs(c.h - pc), Math.abs(c.l - pc)));
   }
-  const tr = trueRange(candles);
-  const atrS = rma(tr, len);
-  const plusS = rma(plusDM, len);
-  const minusS = rma(minusDM, len);
+  const atrS = shift(rma(trRaw, len));
+  const plusS = shift(rma(plusDM, len));
+  const minusS = shift(rma(minusDM, len));
   const plusDI: Series = candles.map((_, i) => {
     const a = atrS[i];
     const p = plusS[i];
@@ -362,8 +370,8 @@ export function adx(candles: Candle[], len = 14) {
     if (p === null || m === null || p + m === 0) return null;
     return (Math.abs(p - m) / (p + m)) * 100;
   });
-  const dxDense = dx.map((v) => v ?? 0);
-  const adxSeries = rma(dxDense, len).map((v, i) => (dx[i] === null ? null : v));
+  // ADX = Wilder average of DX, seeded from the first `len` real DX values (not zeros).
+  const adxSeries = rmaOfSeries(dx, len);
   return { adx: adxSeries, plusDI, minusDI };
 }
 
@@ -664,12 +672,13 @@ export function fibonacciExtension(low: number, high: number, retraceLow: number
 /** Annualised historical volatility from log returns (percent). */
 export function historicalVolatility(values: number[], len = 20, periodsPerYear = 365): Series {
   const out = blank(values.length);
-  const returns: number[] = [0];
+  // Log returns exist from bar 1; the first value uses `len` real returns (no dummy 0 return for bar 0).
+  const returns: number[] = [];
   for (let i = 1; i < values.length; i++) returns.push(Math.log(values[i] / values[i - 1]));
   const sd = stdev(returns, len);
-  for (let i = 0; i < values.length; i++) {
-    const v = sd[i];
-    out[i] = v === null ? null : v * Math.sqrt(periodsPerYear) * 100;
+  for (let k = 0; k < returns.length; k++) {
+    const v = sd[k];
+    out[k + 1] = v === null ? null : v * Math.sqrt(periodsPerYear) * 100;
   }
   return out;
 }

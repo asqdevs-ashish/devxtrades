@@ -53,18 +53,29 @@ export function DrawingToolbar({
   onSelectDrawing: (id: string) => void;
   onClearAll: () => void;
 }) {
-  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [openGroup, setOpenGroupState] = useState<string | null>(null);
+  const [flyoutTop, setFlyoutTop] = useState(0);
+  const [flyoutLeft, setFlyoutLeft] = useState(40);
   const [showTree, setShowTree] = useState(false);
-  const [memory, setMemory] = useState<Record<string, string>>({});
+  const [memory, setMemory] = useState<Record<string, string>>(() => {
+    try {
+      return typeof window === "undefined" ? {} : JSON.parse(window.localStorage.getItem(REMEMBER_KEY) ?? "{}");
+    } catch {
+      return {};
+    }
+  });
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    try {
-      setMemory(JSON.parse(localStorage.getItem(REMEMBER_KEY) ?? "{}"));
-    } catch {
-      setMemory({});
+  /** Opens a group flyout next to the button that was clicked (position read in the event handler). */
+  const toggleGroup = (group: string | null, anchor?: HTMLElement) => {
+    if (group && anchor) {
+      const r = anchor.getBoundingClientRect();
+      setFlyoutTop(Math.max(8, Math.min(r.top - 6, window.innerHeight - 360)));
+      setFlyoutLeft(r.right + 4);
     }
-  }, []);
+    setOpenGroupState(group);
+  };
+  const setOpenGroup = (group: string | null) => setOpenGroupState(group);
 
   useEffect(() => {
     if (!openGroup && !showTree) return;
@@ -140,13 +151,13 @@ export function DrawingToolbar({
               aria-haspopup="menu"
               aria-expanded={openGroup === group}
               data-testid={`tool-group-${group}`}
-              onClick={() => {
-                if (isActive) setOpenGroup(openGroup === group ? null : group);
+              onClick={(e) => {
+                if (isActive) toggleGroup(openGroup === group ? null : group, e.currentTarget);
                 else onToolChange(current);
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
-                setOpenGroup(openGroup === group ? null : group);
+                toggleGroup(openGroup === group ? null : group, e.currentTarget);
               }}
             >
               <Icon name={meta.icon} size={15} />
@@ -154,7 +165,7 @@ export function DrawingToolbar({
             <button
               className="absolute bottom-0 right-0 h-2.5 w-2.5 text-[var(--text-muted)] hover:text-[var(--text)]"
               aria-label={`More ${meta.label} tools`}
-              onClick={() => setOpenGroup(openGroup === group ? null : group)}
+              onClick={(e) => toggleGroup(openGroup === group ? null : group, e.currentTarget.parentElement ?? e.currentTarget)}
             >
               <svg viewBox="0 0 6 6" width="6" height="6" aria-hidden="true">
                 <path d="M6 0v6H0z" fill="currentColor" />
@@ -163,8 +174,8 @@ export function DrawingToolbar({
             {openGroup === group ? (
               <div
                 role="menu"
-                className="fixed z-50 ml-10 w-[230px] -translate-y-8 rounded-md border border-[var(--border-strong)] bg-[var(--panel)] p-1 shadow-xl"
-                style={{ left: rootRef.current ? rootRef.current.getBoundingClientRect().left : 0 }}
+                className="fixed z-50 w-[230px] rounded-md border border-[var(--border-strong)] bg-[var(--panel)] p-1 shadow-xl"
+                style={{ left: flyoutLeft, top: flyoutTop }}
               >
                 <div className="px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">{meta.label}</div>
                 {tools.map((t) => (

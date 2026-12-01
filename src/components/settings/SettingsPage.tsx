@@ -79,8 +79,19 @@ export function SettingsPage({ initialTab = "providers" }: { initialTab?: Tab })
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let alive = true;
+    api<{ providers: ProviderRow[]; encryptionKeyPresent: boolean }>("/api/v1/settings/providers")
+      .then((data) => {
+        if (!alive) return;
+        setRows(data.providers);
+        setKeyPresent(data.encryptionKeyPresent);
+      })
+      .catch((err) => toast("Could not load providers", err instanceof Error ? err.message : "", "down"))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   return (
     <div className="grid gap-3 lg:grid-cols-[200px_minmax(0,1fr)]">
@@ -150,16 +161,13 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
   const st = row.state;
   const [values, setValues] = useState<Record<string, string>>({});
   const [reveal, setReveal] = useState<Record<string, boolean>>({});
-  const [env, setEnv] = useState<string | null>(st?.environment ?? row.environments?.[0]?.id ?? null);
+  const [envChoice, setEnv] = useState<string | null>(null);
+  const env = envChoice ?? st?.environment ?? row.environments?.[0]?.id ?? null;
   const [busy, setBusy] = useState<null | "test" | "save" | "remove" | "toggle">(null);
   const [result, setResult] = useState<{ ok: boolean; message: string; at: number; unsaved: boolean } | null>(null);
   const [open, setOpen] = useState(false);
   const keyless = row.fields.length === 0;
   const dirty = Object.values(values).some((v) => v.trim()) || (row.environments && env !== st?.environment);
-
-  useEffect(() => {
-    setEnv(st?.environment ?? row.environments?.[0]?.id ?? null);
-  }, [st?.environment, row.environments]);
 
   const status: { label: string; color: string } = !st?.enabled
     ? { label: "DISABLED", color: "var(--text-muted)" }
@@ -446,8 +454,21 @@ function NotificationSettings() {
   }, []);
 
   useEffect(() => {
-    void refresh().catch(() => undefined);
-  }, [refresh]);
+    let alive = true;
+    Promise.all([api<typeof push>("/api/v1/push"), api<typeof worker>("/api/v1/alerts/worker")])
+      .then(async ([p, w]) => {
+        const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
+        const sub = await reg?.pushManager?.getSubscription();
+        if (!alive) return;
+        setPush(p);
+        setWorker(w);
+        setSubscribed(Boolean(sub));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const enablePush = async () => {
     if (!push?.publicKey) return;
@@ -563,9 +584,16 @@ function DataSettings() {
 
   const refresh = useCallback(async () => setInfo(await api("/api/v1/data/backup")), []);
   useEffect(() => {
-    void refresh().catch(() => undefined);
-    return onSyncState((state, at) => setSync({ state, at }));
-  }, [refresh]);
+    let alive = true;
+    api<NonNullable<typeof info>>("/api/v1/data/backup")
+      .then((data) => alive && setInfo(data))
+      .catch(() => undefined);
+    const off = onSyncState((state, at) => setSync({ state, at }));
+    return () => {
+      alive = false;
+      off();
+    };
+  }, []);
 
   const run = async (fn: () => Promise<unknown>, okMsg: string) => {
     setBusy(true);
@@ -710,7 +738,7 @@ function DataSettings() {
                   await api("/api/v1/data/reset", { method: "POST", body: JSON.stringify({ confirm: "RESET", includeCredentials: withKeys }) });
                   localStorage.removeItem("devxtrades-v1");
                   localStorage.removeItem("marketpulse-v1");
-                  window.location.href = "/";
+                  window.location.assign(new URL("/", window.location.origin).toString());
                 }, "Reset complete");
               }}
             >

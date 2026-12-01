@@ -2319,7 +2319,7 @@ export class ChartEngine {
       return;
     }
 
-    const { x, y, price, time } = this.pointFromEvent(e);
+    const { x, y, price } = this.pointFromEvent(e);
     const plotW = this.width - AXIS_W;
     const inside = x >= 0 && x <= plotW && y >= 0 && y <= this.height - TIME_H;
 
