@@ -112,3 +112,23 @@ describe("MACD consistency", () => {
     }
   });
 });
+
+describe("volume profile value area", () => {
+  it("expands from the POC into the heavier neighbour until 70% is enclosed", async () => {
+    const { valueArea } = await import("./math");
+    const vols = [1, 2, 10, 30, 20, 5, 1, 12, 2];
+    const levels = vols.map((volume, i) => ({ price: 100 + i, volume }));
+    const va = valueArea(levels)!;
+    expect(va.poc).toBe(103);
+    // total 83 → 70% = 58.1: POC 30, +20 (104) = 50, then 10 (102) vs 5 (105) → 102 = 60 ≥ 58.1
+    expect(va.vah).toBe(104);
+    expect(va.val).toBe(102);
+    expect(va.hvn).toContain(107);
+    expect(va.lvn).toContain(106);
+  });
+
+  it("returns null for series without volume (e.g. ECB reference rates)", async () => {
+    const { valueArea } = await import("./math");
+    expect(valueArea([{ price: 1, volume: 0 }, { price: 2, volume: 0 }])).toBeNull();
+  });
+});

@@ -10,6 +10,7 @@ import { useAppStore } from "@/store/useAppStore";
 import { toast } from "@/components/toast";
 import { Btn, EmptyState, NumberInput, Select, Toggle } from "@/components/ui";
 import { Icon } from "@/components/icons";
+import { downloadCsv } from "@/lib/client/csv";
 
 const INDICATOR_CHOICES = [
   { value: "ema", label: "EMA" },
@@ -283,6 +284,66 @@ export function BacktestPanel({
               <Metric label="Sortino" value={result.metrics.sortino.toFixed(2)} />
               <Metric label="Expectancy" value={result.metrics.expectancy.toFixed(2)} />
               <Metric label="Return" value={`${result.metrics.returnPct.toFixed(2)}%`} tone={result.metrics.returnPct} />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              <Btn
+                onClick={() =>
+                  downloadCsv(`backtest-trades-${result.instrumentId.replace(/[^A-Za-z0-9]/g, "_")}-${result.timeframe}.csv`, [
+                    ["id", "direction", "entry_time_utc", "entry_price", "exit_time_utc", "exit_price", "qty", "gross_pnl", "fees", "net_pnl", "return_pct", "bars_held", "exit_reason"],
+                    ...result.trades.map((t) => [
+                      t.id,
+                      t.direction,
+                      new Date(t.entryTime).toISOString(),
+                      t.entryPrice,
+                      new Date(t.exitTime).toISOString(),
+                      t.exitPrice,
+                      t.qty,
+                      t.grossPnl,
+                      t.fees,
+                      t.netPnl,
+                      t.returnPct,
+                      t.barsHeld,
+                      t.exitReason,
+                    ]),
+                  ])
+                }
+              >
+                <Icon name="download" size={12} /> Trades CSV
+              </Btn>
+              <Btn
+                onClick={() =>
+                  downloadCsv(`backtest-equity-${result.instrumentId.replace(/[^A-Za-z0-9]/g, "_")}-${result.timeframe}.csv`, [
+                    ["time_utc", "equity"],
+                    ...result.equity.map((p) => [new Date(p.t).toISOString(), p.equity]),
+                  ])
+                }
+              >
+                <Icon name="download" size={12} /> Equity CSV
+              </Btn>
+              <Btn
+                onClick={() => {
+                  useAppStore.getState().saveBacktestReport({
+                    id: `bt_${Date.now()}`,
+                    name: `${result.config.name} · ${result.timeframe}`,
+                    instrumentId: result.instrumentId,
+                    timeframe: result.timeframe,
+                    createdAt: Date.now(),
+                    summary: {
+                      netProfit: result.metrics.netProfit,
+                      trades: result.metrics.totalTrades,
+                      winRate: result.metrics.winRate,
+                      profitFactor: Number.isFinite(result.metrics.profitFactor) ? result.metrics.profitFactor : null,
+                      maxDrawdownPct: result.metrics.maxDrawdownPct,
+                      sharpe: result.metrics.sharpe,
+                      sortino: result.metrics.sortino,
+                    },
+                  });
+                  toast("Report saved", "Stored in the local database", "up");
+                }}
+              >
+                Save report
+              </Btn>
             </div>
 
             <div className="rounded-md border border-[var(--border)] p-2">

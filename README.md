@@ -1,135 +1,98 @@
-# MarketPulse
+# DEVXTRADES
 
-A trading-terminal style Progressive Web App for **Forex, Cryptocurrency and Commodities** analysis.
-TradingView-inspired charting, an EMA-first indicator engine, ~40 indicators, a real drawing engine,
-watchlists, screeners, alerts, strategy backtesting, paper trading, a trade journal and a
-provider-provenance dashboard.
+Personal, free-first trading-analysis terminal for **Forex, Crypto and Commodities** — a TradingView-style
+workspace (left drawing toolbar, top chart toolbar, right watchlist, bottom panels) running locally on Windows as
+a PWA. Single user, local SQLite, **no Docker, no Redis, no PostgreSQL, no cloud**.
 
-> **Scope:** analysis + paper trading only. There is **no real-money order execution**, no stock/equity/options
-> modules, and no synthetic price is ever presented as live.
-
----
+> Analysis + paper trading only. No real-money order execution. No stocks/ETFs/options. Prices are never faked:
+> every quote and chart shows its provider, price type and status (LIVE · DELAYED · HISTORICAL · STALE · DEMO ·
+> NOT CONFIGURED · RATE LIMITED · DISCONNECTED).
 
 ## Quick start (Windows 11 · PowerShell)
 
 ```powershell
-# from the project folder (E:\trade-a2)
+cd E:\trade-a2
 npm install
-Copy-Item .env.example .env.local     # optional: defaults already work
 npm run dev
 ```
 
-Open <http://localhost:3000>.
+Open <http://localhost:3000>. The first run creates `.env.local` (random encryption key) and
+`data/devxtrades.db` automatically. Crypto works immediately (keyless Binance / Coinbase / Kraken); forex daily
+charts work keyless via ECB reference rates. Add optional free keys in **Settings → Data Providers** — see
+[`FREE_PROVIDER_SETUP.md`](./FREE_PROVIDER_SETUP.md) (Hinglish).
 
-Out of the box you get **real, keyless crypto data**:
-
-| Provider | Asset class | Key needed | Transport |
-|---|---|---|---|
-| Binance Spot | crypto | no | REST + browser WebSocket |
-| Binance USDⓈ-M Futures | crypto perpetuals | no | REST + browser WebSocket |
-| Coinbase Exchange | crypto | no | REST (polled) |
-| Kraken | crypto | no | REST (polled) |
-| OANDA v20 | forex + commodity CFDs | **yes** | REST (polled) |
-| Twelve Data | forex + commodities + calendar | **yes** | REST (polled) |
-| Demo simulator | all | no | deterministic synthetic, always badged |
-
-Forex and commodities show a clear **NOT CONFIGURED** state until you add OANDA or Twelve Data
-credentials — or switch the top-bar toggle to **DEMO** (simulated data, never mixed with live).
-
-## Scripts
+Daily use (production build, faster):
 
 ```powershell
-npm run dev        # Next.js dev server (Turbopack)
-npm run build      # production build
-npm start          # serve the production build
-npm run typecheck  # tsc --noEmit (strict)
-npm run lint       # ESLint (next/core-web-vitals + typescript)
-npm test           # Vitest unit suite (indicators, risk, paper, backtest)
-npm run test:e2e   # Playwright end-to-end (needs a browser: npx playwright install chromium)
-npm run verify     # typecheck + unit tests
+npm run build
+npm start
 ```
 
-With a dev server already running:
+or simply `.\devxtrades.ps1` (installs, builds once, starts, opens the browser).
 
-```powershell
-$env:BASE_URL="http://localhost:3000"; npm run test:e2e
-```
+## Commands
 
-## What is implemented
+| Command | What it does |
+|---|---|
+| `npm run dev` | Dev server on http://localhost:3000 (bound to 127.0.0.1) |
+| `npm run dev:lan` | Dev server reachable from other devices on your Wi-Fi |
+| `npm run build` / `npm start` | Production build / serve (127.0.0.1:3000) |
+| `npm run typecheck` | TypeScript strict check |
+| `npm run lint` | ESLint |
+| `npm test` | Vitest unit tests |
+| `npm run test:e2e` | Playwright E2E on a production build with an isolated test DB (`npx playwright install chromium` once) |
+| `npm run db:migrate` | Apply SQLite migrations (also automatic on start) |
+| `npm run db:backup` | Consistent backup into `data/backups/` |
+| `npm run vapid` | Generate Web Push keys into `.env.local` |
+| `npm run setup` | Create `.env.local` / `data/` if missing (runs automatically before dev/build/start) |
 
-- **Charting:** canvas engine written for this project — candles, hollow candles, OHLC bars, line, area,
-  baseline, Heikin Ashi, Renko, range bars and line break. Zoom, pan, crosshair, log/percent scales,
-  volume pane, multi-pane indicators, session overlay, volume profile (POC/VAH/VAL), PNG export, fullscreen,
-  1/2/4 chart layouts with synced crosshair.
-- **EMA first:** EMA 9/20/50/100/200 presets plus arbitrary lengths, source selection
-  (open/high/low/close/HL2/HLC3/OHLC4), custom colours, widths and dashed styles, live recalculation,
-  multi-timeframe use, crossover/screener/backtest/alert integration.
-- **Indicators:** EMA, SMA, WMA, VWMA, HMA, RMA, DEMA, TEMA, MA ribbon, Supertrend, Ichimoku, ADX/DMI,
-  Aroon, PSAR, Donchian, RSI, MACD, Stochastic, Stoch RSI, CCI, ROC, Momentum, Williams %R, ATR,
-  Bollinger, Keltner, StDev, historical volatility, average range, Volume, VWAP, Anchored VWAP, OBV, MFI,
-  Chaikin MF, A/D, volume oscillator, pivots, Fibonacci levels, previous day/week high-low.
-- **Drawings:** horizontal/vertical lines, trendline, ray, extended line, horizontal ray, arrow, rectangle,
-  ellipse, triangle, parallel channel, Fib retracement/extension/fan, brush, text, price label, measure,
-  long/short position tools with R:R and position sizing. Select, drag, resize handles, recolour, lock, hide,
-  duplicate, delete, undo-less persistence per instrument+timeframe.
-- **Markets:** 18 forex pairs, 45 crypto instruments (Binance spot/perps, Coinbase, Kraken kept as separate
-  instruments), 16 commodity reference instruments with pip/tick/contract metadata.
-- **Trading workflow:** watchlists, three-market screener with saved templates, client-side alert engine,
-  strategy backtester (no look-ahead), paper trading with fees/slippage/stops/targets, risk & lot calculator,
-  trade journal with paper-trade import.
-- **PWA:** manifest with maskable icons, custom service worker (offline shell, never caches `/api` prices),
-  install prompt, update handling, offline banner, localStorage persistence.
+## What you get
 
-## What is **not** implemented
+- **Chart engine** (custom canvas): candles, hollow, OHLC bars, line, area, baseline, Heikin Ashi, Renko, range
+  bars, line break; linear/log/percent scale; zoom/pan/pinch; crosshair; volume + indicator panes; 1/2/4-chart
+  layouts with crosshair/interval sync; PNG export; fullscreen; session overlay; visible-range volume profile
+  (POC/VAH/VAL). Timeframes 1s → 1M — each is enabled only when the source has it natively or it can be
+  aggregated exactly from a finer native interval.
+- **EMA-first indicators**: EMA 9/20/50/100/200 by default, any length, colour/width/visibility/source; saved
+  indicator (EMA) templates and chart templates; 41 studies in total (SMA, WMA, VWMA, HMA, RMA, DEMA, TEMA,
+  Supertrend, Ichimoku, ADX/DMI, Aroon, PSAR, Donchian, RSI, MACD, Stoch, StochRSI, CCI, ROC, Momentum,
+  Williams %R, ATR, Bollinger, Keltner, HV, StdDev, VWAP, anchored VWAP, OBV, MFI, CMF, A/D, Volume Osc, pivots,
+  fib levels, prev day/week H/L…). EMA and RSI are verified against published StockCharts reference values.
+- **47 drawing tools** in a TradingView-style left toolbar: lines (trend, ray, extended, H/V line, H-ray, H/V
+  segment, arrow), shapes (rectangle, circle, ellipse, triangle, polygon, polyline, arc), channels (parallel,
+  price channel, regression ±2σ, pitchfork), Fibonacci (retracement, extension, trend-based extension, speed fan,
+  arcs, time zones, channel), Gann (fan, box, square), patterns (Elliott 12345 / ABC, ABCD with ratios, head &
+  shoulders with neckline), annotation (text, note, callout, price label, brush, highlighter, path), measure
+  (price range, date range, date & price range, bars pattern), long/short position (entry, SL, TP, R:R, risk %,
+  size in units/lots, pips, est. P/L). Magnet (OHLC snap), lock/hide all, object tree, per-object
+  lock/hide/duplicate/delete, **undo/redo (Ctrl+Z / Ctrl+Y)**, saved to SQLite.
+- **Markets**: 20 forex pairs (incl. USD/INR), 59 crypto instruments (Binance spot, USDⓈ-M and COIN-M perpetuals
+  with funding + open interest, Coinbase, Kraken — never merged), 23 commodity instruments (spot, CFD and
+  reference series kept separate; no futures contracts because no free licensed feed exists).
+- **Settings → Data Providers**: provider cards grouped Crypto / Forex / Commodity / News / Calendar with
+  free/paid classification, masked key inputs, environment, Test connection (works on unsaved values), Save,
+  Remove, status, data freshness and rate-limit usage.
+- **Alerts** evaluated by a **server-side worker** every 30 s (price, EMA/SMA crossovers, RSI, MACD, any indicator
+  plot, AND/OR groups, cooldown, expiry, duplicate prevention, history). Optional Web Push.
+- Watchlists, screener, paper trading, strategy tester, journal, economic calendar (plan-dependent), status page.
+- **PWA**: installable, offline shell, update prompt, offline/stale banners; cached prices are never shown as live.
+- **Local data**: one SQLite file — workspace, drawings, templates, alerts, paper account, journal, encrypted
+  provider keys; backup/restore, JSON export/import, reset with confirmation (Settings → Data & backup).
 
-See [`KNOWN_LIMITATIONS.md`](./KNOWN_LIMITATIONS.md) for the full list. Headlines:
-
-- no PostgreSQL/Redis/BullMQ/worker processes — user data lives in the browser (single-user tool);
-- no authentication or multi-user isolation;
-- no server-side WebSocket gateway (the browser connects straight to Binance public streams);
-- no Web Push/email/webhook alert delivery (alerts evaluate every 20s while the app is open);
-- no Gann/Elliott/pattern drawing tools, Kagi/P&F charts, footprint charts, session volume profile;
-- no trade execution of any kind.
-
-## Project layout
-
-```text
-src/
-  app/                 Next.js App Router pages + /api/v1 route handlers
-  components/          workspace, chart, panels, markets, screener, status UI
-  hooks/               market series (WS + polling), quotes, status, alert engine
-  lib/
-    market/            instrument catalogue, timeframes, sessions, types
-    providers/         Binance spot/futures, Coinbase, Kraken, OANDA, Twelve Data, demo
-    indicators/        math + indicator registry
-    chart/             canvas engine, converters, drawings model
-    backtest/          event-driven strategy tester
-    alerts/            condition model + evaluation
-    screener/          snapshot + template matching
-    paper/             virtual account/orders/positions
-    risk/              pips, lot sizing, R:R, costs
-public/                manifest, service worker, icons
-e2e/                   Playwright suites
-docs are in the repository root: ARCHITECTURE, API_DOCUMENTATION, PROVIDER_SETUP, …
-```
-
-## Documentation index
+## Documentation
 
 | File | Contents |
 |---|---|
-| `ARCHITECTURE.md` | module map, data flow, chart/indicator engine design, state model |
-| `API_DOCUMENTATION.md` | every implemented REST endpoint with examples |
-| `PROVIDER_SETUP.md` | per-provider capability matrix and click-by-click key setup |
-| `ENVIRONMENT_SETUP.md` | env vars, validation, troubleshooting auth failures |
-| `TESTING_REPORT.md` | actual commands and results from this build |
-| `DEPLOYMENT.md` | VPS + Docker + Caddy deployment, backups, updates |
-| `KNOWN_LIMITATIONS.md` | honest list of gaps and why |
-| `PROJECT_STATUS.md` | phase-by-phase status |
-| `IMPLEMENTATION_CHECKLIST.md` | every advertised feature with its real status |
-| `public/openapi.yaml` | OpenAPI 3.1 description of the REST surface |
+| [`FREE_PROVIDER_SETUP.md`](./FREE_PROVIDER_SETUP.md) | Hinglish step-by-step key setup |
+| [`FREE_API_RESEARCH.md`](./FREE_API_RESEARCH.md) | Verified free-tier facts, links, live probe log |
+| [`ENVIRONMENT_SETUP.md`](./ENVIRONMENT_SETUP.md) | Install, env vars, autostart with Task Scheduler, backups |
+| [`ARCHITECTURE.md`](./ARCHITECTURE.md) | How it works; how to add instruments/providers/indicators/tools |
+| [`API_DOCUMENTATION.md`](./API_DOCUMENTATION.md) | Local REST API |
+| [`IMPLEMENTATION_CHECKLIST.md`](./IMPLEMENTATION_CHECKLIST.md) | Feature-by-feature status |
+| [`PROJECT_STATUS.md`](./PROJECT_STATUS.md) | Phase status + what changed |
+| [`TESTING_REPORT.md`](./TESTING_REPORT.md) | Exact test results |
+| [`KNOWN_LIMITATIONS.md`](./KNOWN_LIMITATIONS.md) | Everything that is not available or not done |
 
-## Licensing note
+## Requirements
 
-No market-data provider in this build has verified public-redistribution rights. Binance/Coinbase/Kraken
-public endpoints are used for personal analysis; OANDA and Twelve Data terms depend on your own subscription.
-Run MarketPulse privately unless you have confirmed display/redistribution licences.
+Windows 11, **Node.js 22.13+** (built-in `node:sqlite`; tested on Node 24.22), npm. No other software.

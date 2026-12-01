@@ -704,3 +704,35 @@ export function lastValue(series: Series): number | null {
   for (let i = series.length - 1; i >= 0; i--) if (series[i] !== null) return series[i] as number;
   return null;
 }
+/**
+ * Value area (standard method): start at the POC bucket and repeatedly add the adjacent bucket (above or below)
+ * with the larger volume until `share` (default 70%) of total volume is enclosed. Also flags high/low volume nodes:
+ * HVN = local peak ≥ 1.25× mean bucket volume; LVN = local trough ≤ 0.5× mean, between two heavier buckets.
+ */
+export function valueArea(
+  levels: Array<{ price: number; volume: number }>,
+  share = 0.7,
+): { poc: number; vah: number; val: number; hvn: number[]; lvn: number[] } | null {
+  const total = levels.reduce((s, l) => s + l.volume, 0);
+  if (!levels.length || total <= 0) return null;
+  let pocIdx = 0;
+  for (let i = 1; i < levels.length; i++) if (levels[i].volume > levels[pocIdx].volume) pocIdx = i;
+  let lo = pocIdx;
+  let hi = pocIdx;
+  let acc = levels[pocIdx].volume;
+  while (acc < total * share && (lo > 0 || hi < levels.length - 1)) {
+    const below = lo > 0 ? levels[lo - 1].volume : -1;
+    const above = hi < levels.length - 1 ? levels[hi + 1].volume : -1;
+    if (above >= below) acc += levels[++hi].volume;
+    else acc += levels[--lo].volume;
+  }
+  const mean = total / levels.length;
+  const hvn: number[] = [];
+  const lvn: number[] = [];
+  for (let i = 1; i < levels.length - 1; i++) {
+    const v = levels[i].volume;
+    if (v >= levels[i - 1].volume && v >= levels[i + 1].volume && v >= mean * 1.25 && i !== pocIdx) hvn.push(levels[i].price);
+    if (v <= levels[i - 1].volume && v <= levels[i + 1].volume && v <= mean * 0.5) lvn.push(levels[i].price);
+  }
+  return { poc: levels[pocIdx].price, vah: levels[hi].price, val: levels[lo].price, hvn, lvn };
+}

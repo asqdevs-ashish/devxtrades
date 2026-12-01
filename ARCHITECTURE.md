@@ -2,153 +2,98 @@
 
 ## 1. Runtime shape
 
-MarketPulse is a **single Next.js 16 application** (App Router, TypeScript strict, Tailwind v4, React 19).
+One Next.js 16 application (App Router, React 19, TypeScript strict, Tailwind v4) + one SQLite file.
 
 ```text
-Browser
- ├─ React workspace (client components)
- │   ├─ canvas chart engine  ── indicators, drawings, volume profile
- │   ├─ zustand store (persist → localStorage)
- │   └─ direct WebSocket to Binance public streams (crypto)
- │
- └─ fetch /api/v1/* ──► Next route handlers (Node runtime)
-                          ├─ provider adapters (REST)
-                          ├─ TTL cache (4s candles / 3s quotes)
-                          └─ provenance normaliser
+Browser (PWA)
+ ├─ React workspace — canvas chart engine, drawings, indicators, panels
+ ├─ zustand store ──(debounced PUT /api/v1/state)──► SQLite app_state     (localStorage = offline cache only)
+ ├─ Binance public WebSockets (spot / USDⓈ-M / COIN-M) for live klines + book ticker
+ └─ fetch /api/v1/*
+                    │
+Next.js Node server (npm run dev / npm start)
+ ├─ route handlers  /api/v1/market/* · /settings/providers/* · /state · /data/* · /alerts/* · /push
+ ├─ provider resolver (src/lib/providers/index.ts) → adapters (Binance, Binance futures ×2, Coinbase, Kraken,
+ │                                                   OANDA, Twelve Data, Alpha Vantage, Frankfurter, Demo)
+ ├─ credential store (src/server/credentials.ts) — AES-256-GCM, key in .env.local
+ ├─ request budgets (src/server/usage.ts) — free-tier limits persisted per UTC day
+ ├─ candle cache (src/server/candleCache.ts) — SQLite cache for quota-limited sources
+ ├─ alert worker (src/server/alertWorker.ts) — started by src/instrumentation.ts, 30 s cycle, Web Push
+ └─ SQLite (node:sqlite) data/devxtrades.db — migrations in src/server/migrations.ts
 ```
 
-No database, queue or worker process is part of this build. That is a deliberate scope decision:
-the deliverable is a runnable, verifiable single-node PWA rather than an unverifiable distributed stack.
-Consequences (persistence locality, no background alerts) are listed in `KNOWN_LIMITATIONS.md`.
+Why `node:sqlite` instead of Prisma/Drizzle: zero native compilation on Windows, no generated client, no extra
+dependency; the schema is small and uses hand-written, append-only migrations. Data-access lives in `src/server/*`.
 
-## 2. Market data pipeline
+## 2. Database (data/devxtrades.db)
 
-```text
-Provider REST (Binance / Coinbase / Kraken / OANDA / Twelve Data)
-   → adapter (provider-specific parsing, rate-limit awareness)
-   → normaliser (Candle[], Quote payload)
-   → provenance envelope (instrumentId, provider, providerSymbol, exchange,
-                          exchangeTs, receivedAt, status, live)
-   → short TTL cache (protects upstream limits, never used as a source of truth)
-   → /api/v1 response
+| Table | Contents |
+|---|---|
+| `schema_migrations` | applied migration versions |
+| `provider_config` | enabled flag, environment, last test result, last successful data time |
+| `provider_credentials` | **ciphertext only** (`v1:iv:tag:data`) + masked hint (`••••1234`) |
+| `api_usage` | requests / refusals per provider per UTC day |
+| `candle_cache` | cached series for Alpha Vantage / Frankfurter (with original fetch time) |
+| `app_state` | one JSON document per workspace slice: settings, slots (layouts), watchlists, drawings, indicators, indicatorTemplates, chartTemplates, customEmas, alerts, alertEvents, paper (account/orders/positions/trades), strategies, screens, journal, favouriteInstruments, backtestReports |
+| `alerts` | worker runtime state per alert (last state, last trigger) mirrored from the alerts slice |
+| `alert_history` | every server-side trigger |
+| `push_subscriptions` | Web Push endpoints |
+| `app_settings` | key/value app settings |
 
-Provider WebSocket (Binance only)
-   → browser BinanceStream (reconnect backoff, 21h rotation, stale watchdog)
-   → mergeCandle() (dedupe by open time, patch late/duplicate events, cap 2000 bars)
-   → chart + indicator recomputation
-```
+The browser store is the single writer of `app_state`; the worker only reads `alerts` and writes `alerts` /
+`alert_history`. Writes are slice-diffed (only changed slices are rewritten). Storage ignores writes until the
+store has rehydrated from SQLite, so defaults can never overwrite saved data.
 
-### Provenance contract
+## 3. Market-data pipeline
 
-Every candle/quote response carries:
+1. `resolveInstrument(id, mode, { preferred, timeframe })` picks the first **ready** source in catalogue order that
+   can serve the timeframe; a manually preferred source wins when ready; otherwise the response carries
+   `fallbackFrom` and the chart shows a banner. Sources of one instrument always quote the same underlying in the
+   same unit — reference series with other units/frequencies are separate instruments.
+2. `planTimeframe(provider, tf)` → native interval or exact-divisor aggregation (1W/1M only from 1D, Monday/1st
+   UTC buckets). Impossible → explicit error listing available timeframes.
+3. Adapter fetch → `CandleSeries` with provenance: provider, providerSymbol, exchange, exchangeTs, receivedAt,
+   status, live, sourceKind, sourceLabel, alternatives, supportedTimeframes, volumeNote, note.
+4. Status: `historical` for end-of-day sources, `stale` when data age exceeds tolerance, `rate_limited` /
+   `not_configured` / `disconnected` / `error` from typed `ProviderError` codes.
+5. Browser live updates: `liveStreamFor()` subscribes to the native base interval; `LiveBucketAggregator` builds
+   aggregated live bars (e.g. 45m from 15m, 5s from 1s) without double-counting the REST bar's volume. USD-M
+   futures use two sockets (`/market` klines, `/public` book ticker).
 
-- `instrumentId` — canonical identity (`crypto:binance:BTCUSDT`, `forex:EUR_USD`, `commodity:XAU_USD`);
-- `provider` + `providerSymbol` — who served it and under which symbol;
-- `exchange` — when the provider is an exchange;
-- `exchangeTs` / `receivedAt` — provider timestamp vs server receive time;
-- `status` — `live | delayed | stale | not_configured | error | demo`;
-- `live` — `false` for every demo payload.
+## 4. Chart engine (`src/lib/chart`)
 
-The UI never renders a price without this envelope. `NOT CONFIGURED` is a first-class state.
+Purpose-written canvas engine (kept from the original project): coordinate model `x(i) = plotW − (offset − i) ·
+barWidth − barWidth/2`, per-pane price ranges, log/percent scales, DPR-aware rendering, pointer events (mouse +
+touch + pinch). Drawings store `{time, price}` points so they survive reloads and timeframe changes.
+`drawings.ts` is the single tool catalogue (label, group, click count, hint) used by the toolbar, mobile sheet and
+engine; `positionStats()` and `linearRegression()` are pure and unit-tested.
 
-### Instrument identity rules
+## 5. Indicators (`src/lib/indicators`)
 
-- Binance spot, Binance perpetual, Coinbase and Kraken instruments are **separate records** even when the
-  display symbol is similar (`BTC/USDT` vs `BTC/USD`).
-- Forex and commodity instruments carry a `sources[]` list (OANDA, Twelve Data) and resolve to the first
-  configured provider at request time.
-- XAU/USD spot is a distinct instrument from any COMEX GC futures contract; no futures contract data is
-  served in this build. The catalogue notes this on each commodity.
+`math.ts` = pure causal functions aligned to the candle array; `index.ts` = declarative registry (params, plots,
+placement, compute). EMA: SMA seed at `len−1`, α = 2/(len+1). RSI/ATR/ADX: Wilder RMA — price changes start at bar
+1 (no dummy bar-0 value), matching the published Wilder/StockCharts values.
 
-## 3. Chart engine (`src/lib/chart`)
+## 6. Alerts
 
-A purpose-written HTML canvas engine, not a wrapper around a charting library. This was chosen so the
-drawing layer (hit-testing, handles, Fibonacci geometry, position tools) has direct access to the same
-coordinate system as the candles — the hardest requirement to satisfy through a third-party abstraction.
+Condition tree (AND/OR) over price, constants and indicator plots. Crosses use the previous bar (same semantics
+as the backtester). Worker: rising-edge firing + cooldown + expiry → `alert_history` → Web Push. The browser polls
+`/api/v1/alerts/events` and shows toasts/notifications.
 
-### Coordinate model
+## 7. Security
 
-- `x(i) = plotW − (offset − i) · barWidth − barWidth/2`, where `offset` is the fractional right-edge index.
-- `indexForTime(t)` binary-searches bars and extrapolates beyond either end using the median bar spacing so
-  drawings can live outside the loaded range.
-- Each pane owns a price range; the main pane supports linear, logarithmic and percentage scales.
+- Credentials: AES-256-GCM with random IV, key only in `.env.local`, never in responses/logs; Settings shows hints.
+- "Test connection" can use unsaved values through an in-memory override that is never persisted.
+- Mutating routes reject cross-site requests; dev/start bind to 127.0.0.1.
+- Exports never contain credentials.
 
-### Rendering order
+## 8. How to extend
 
-background → grid → session overlay → price axis → time axis → series → volume/indicator panes →
-overlays & price levels → volume profile → drawings → legend → crosshair.
-
-### Alternative chart types
-
-`converters.ts` derives Heikin Ashi, Renko (brick from close-to-close with an ATR-scaled default brick),
-range bars and N-line break. These series are flagged `synthetic`, which:
-- adds a backtest warning ("derived prices are not directly executable");
-- keeps Renko/range bars out of any claim of executable prices.
-
-### Interaction
-
-Pointer Events with device-pixel-ratio aware drawing, wheel zoom anchored at the cursor, drag pan,
-pinch zoom, drawing creation state machine (`cursor/tool → points → commit`), vertex handles, object drag,
-keyboard Delete/Escape, PNG export.
-
-## 4. Indicator engine (`src/lib/indicators`)
-
-`math.ts` holds pure, causal functions returning `(number|null)[]` aligned to the candle array.
-`index.ts` is a declarative registry: id, name, category, placement (overlay/pane), parameter schema,
-plots and `compute()`.
-
-Conventions:
-- EMA: seed = SMA(len) at index `len-1`, then `α = 2/(len+1)`.
-- RSI/ATR/ADX: Wilder smoothing (`rma`).
-- No function reads beyond the current index — this is what makes backtests look-ahead-free.
-
-`buildIndicatorInstances()` in the store turns saved configs + candles into render-ready series with
-per-instance colours.
-
-## 5. Drawing persistence
-
-Drawings are keyed `${instrumentId}|${timeframe}` inside the zustand store (persisted to localStorage).
-The engine owns transient drag state; committed changes are debounced ~350ms before writing to the store.
-Points store `{ time, price }`, so reloading with a different candle count keeps drawings anchored.
-
-## 6. Strategy tester (`src/lib/backtest`)
-
-Event loop over candles:
-
-1. Evaluate signals on bar `i` using only bars `≤ i`.
-2. Queue an order; fill at bar `i+1`'s **open** with slippage + half spread.
-3. Manage stop/target on each bar's high/low; if both are touched, the stop wins.
-4. Apply fees per side; optional trailing stop from the running extreme.
-
-Metrics: net/gross P&L, win rate, profit factor, max drawdown (absolute and %), Sharpe, Sortino,
-expectancy, long/short breakdown, equity curve.
-
-## 7. Alerts (`src/lib/alerts` + `useAlertEngine`)
-
-Condition tree (`AND`/`OR`, nested groups) over price, constants and indicator plots.
-The client polls every 20s per enabled alert, evaluates the latest closed/live bar, applies cooldown and
-expiry, records history, raises an in-app toast and (if permitted) a browser notification.
-
-This is intentionally **not** claimed as background processing: closing the PWA stops evaluation.
-
-## 8. Paper trading (`src/lib/paper`)
-
-Pure state transitions: `placeMarketOrder`, `placePendingOrder`, `processTick` (fills limit/stop orders,
-then checks stops/targets), `closeManually`, `performanceSummary`. The React panel feeds quotes into
-`processTick` on a 6s poll. All state is persisted with the store.
-
-## 9. State model
-
-`src/store/useAppStore.ts` (zustand + persist, key `marketpulse-v1`) holds:
-
-`settings`, `slots[]` (chart instruments/timeframes), `watchlists`, `drawings`, `indicators`,
-`alerts`, `alertEvents`, `paper`, `strategies`, `screens`, `journal`, `favourites`.
-
-Everything is browser-local by design. There is no conflict resolution because there is no server copy.
-
-## 10. Security posture
-
-- Provider keys are read only in route handlers (`process.env`), never bundled to the client.
-- All external fetches are server-side except Binance public WebSockets (no credentials).
-- Response headers: `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`.
-- No auth layer: the app assumes a single trusted operator. Do not expose it publicly as multi-tenant.
+| Task | Where |
+|---|---|
+| **Add an instrument** | `src/lib/market/instruments.ts` — use `fx()`, `crypto()` or `commodity()`; list only sources that quote the same underlying/unit; give each source a `kind` and `label`. |
+| **Add a provider** | 1) adapter in `src/lib/providers/<name>.ts` implementing `MarketDataAdapter` (use `credential()`, `reserveRequest()`, `markProviderSuccess()`, optional `testConnection()`); 2) register in `ADAPTERS` (`src/lib/providers/index.ts`); 3) catalogue entry with fields/limits in `src/lib/providers/catalog.ts`; 4) native timeframes in `NATIVE_TIMEFRAMES`; 5) budget in `src/server/usage.ts` if it has free limits; 6) add `ProviderId`. |
+| **Add an indicator** | Pure function in `src/lib/indicators/math.ts` + registry entry in `src/lib/indicators/index.ts` (id, name, category, placement, params, plots, compute) + a reference test. |
+| **Add a drawing tool** | Add the type to `DrawingType` (`src/lib/chart/types.ts`), a `DRAWING_TOOLS` entry (`src/lib/chart/drawings.ts`), a render `case` in `renderDrawing()` and, if needed, a hit-test case in `hitGeneric()` (`src/lib/chart/engine.ts`). Toolbar and mobile sheet pick it up automatically. |
+| **Change EMA defaults** | `DEFAULT_EMAS` in `src/store/useAppStore.ts` (lengths + colours). Existing charts keep their saved config; new charts use the defaults. |
+| **New timeframe** | Add to `TIMEFRAMES` in `src/lib/market/timeframes.ts`, add native support per provider in `NATIVE_TIMEFRAMES` (and the provider's interval mapping); otherwise `planTimeframe` aggregates from an exact divisor automatically. |

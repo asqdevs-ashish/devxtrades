@@ -14,6 +14,7 @@ import { formatCompact } from "@/lib/market/sessions";
 import { Btn, IconBtn, Select, StatusBadge, Toggle } from "../ui";
 import { PROVIDER_LABELS } from "@/lib/providers/catalog";
 import { DRAWABLE_TYPES, DRAWING_TOOLS, TOOL_GROUPS } from "@/lib/chart/drawings";
+import { downloadCsv } from "@/lib/client/csv";
 import { Icon } from "../icons";
 import { SymbolSearch } from "../SymbolSearch";
 import { DrawingToolbar } from "./DrawingToolbar";
@@ -80,10 +81,18 @@ export function ChartPanel({
   const [showIndicators, setShowIndicators] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showMobileTools, setShowMobileTools] = useState(false);
+  /** Bar replay: when set, only bars [0, replayIndex) are shown and indicators are computed on them (no look-ahead). */
+  const [replayIndex, setReplayIndex] = useState<number | null>(null);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replaySpeed, setReplaySpeed] = useState(500);
 
   const configs = useMemo(() => indicators[key] ?? defaultIndicatorConfigs(), [indicators, key]);
   const drawingList = useMemo(() => drawings[key] ?? [], [drawings, key]);
-  const instances = useMemo(() => buildIndicatorInstances(candles, configs), [candles, configs]);
+  const viewCandles = useMemo(
+    () => (replayIndex !== null ? candles.slice(0, Math.max(2, Math.min(replayIndex, candles.length))) : candles),
+    [candles, replayIndex],
+  );
+  const instances = useMemo(() => buildIndicatorInstances(viewCandles, configs), [viewCandles, configs]);
   const selected = useMemo(() => drawingList.find((d) => d.id === selectedId) ?? null, [drawingList, selectedId]);
 
   const persistSoon = useCallback(
@@ -196,8 +205,8 @@ export function ChartPanel({
   }, [settings, hidden, locked, instrument]);
 
   useEffect(() => {
-    if (!candles.length) return;
-    engineRef.current?.setData(candles, {
+    if (!viewCandles.length) return;
+    engineRef.current?.setData(viewCandles, {
       symbol: instrument?.symbol,
       timeframe: slot.timeframe,
       precision: instrument?.pricePrecision ?? 2,
@@ -210,7 +219,38 @@ export function ChartPanel({
       receivedAt: series?.receivedAt,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candles, slot.timeframe, slot.instrumentId, instrument?.symbol]);
+  }, [viewCandles, slot.timeframe, slot.instrumentId, instrument?.symbol]);
+
+  // Replay playback timer.
+  useEffect(() => {
+    if (replayIndex === null || !replayPlaying) return;
+    const t = setInterval(() => {
+      setReplayIndex((i) => {
+        if (i === null) return i;
+        if (i >= candles.length) {
+          setReplayPlaying(false);
+          return candles.length;
+        }
+        return i + 1;
+      });
+    }, replaySpeed);
+    return () => clearInterval(t);
+  }, [replayIndex, replayPlaying, replaySpeed, candles.length]);
+
+  const exportCsv = () => {
+    const visible = instances.filter((i) => i.visible);
+    const header = ["time_utc", "open", "high", "low", "close", "volume", ...visible.flatMap((i) => i.plots.map((p) => `${i.label} ${p.key}`))];
+    const rows = viewCandles.map((c, idx) => [
+      new Date(c.t).toISOString(),
+      c.o,
+      c.h,
+      c.l,
+      c.c,
+      c.v,
+      ...visible.flatMap((i) => i.plots.map((p) => p.values[idx] ?? null)),
+    ]);
+    downloadCsv(`${instrument?.symbol.replace(/[^A-Za-z0-9]/g, "") ?? "chart"}-${slot.timeframe}-${series?.provider ?? "data"}.csv`, [header, ...rows]);
+  };
 
   useEffect(() => {
     engineRef.current?.setIndicators(instances);
@@ -386,7 +426,8 @@ export function ChartPanel({
           ) : null}
           {alternatives.length > 1 && settings.dataMode === "live" ? (
             <select
-              className="input hidden w-auto py-0.5 text-[10px] md:block"
+              className="input hidden py-0.5 text-[10px] md:block"
+              style={{ width: "auto", maxWidth: 220 }}
               value={preferredProvider ?? ""}
               onChange={(e) => setPreferredProvider(slot.instrumentId, e.target.value || null)}
               aria-label="Data source"
@@ -410,6 +451,23 @@ export function ChartPanel({
           ) : null}
           <IconBtn name="refresh" label="Reload candles" size={13} onClick={reload} />
           <IconBtn name="camera" label="Save chart image" size={13} onClick={screenshot} />
+          <IconBtn name="download" label="Export candles + indicators (CSV)" size={13} onClick={exportCsv} disabled={!candles.length} />
+          <IconBtn
+            name="play"
+            label={replayIndex === null ? "Bar replay" : "Exit bar replay"}
+            size={13}
+            active={replayIndex !== null}
+            onClick={() => {
+              if (replayIndex === null) {
+                setReplayIndex(Math.max(30, candles.length - 150));
+                setReplayPlaying(false);
+              } else {
+                setReplayIndex(null);
+                setReplayPlaying(false);
+              }
+            }}
+            disabled={candles.length < 40}
+          />
           <IconBtn name="settings" label="Chart settings" size={13} onClick={() => setShowSettings((v) => !v)} />
           <IconBtn name="maximize" label="Fullscreen" size={13} onClick={fullscreen} />
         </div>
@@ -548,6 +606,34 @@ export function ChartPanel({
           <a className="underline" href="/settings">
             Settings → Data providers
           </a>
+        </div>
+      ) : null}
+      {replayIndex !== null ? (
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[color-mix(in_srgb,#a78bfa_10%,transparent)] px-3 py-1 text-[11px]" style={{ color: "#a78bfa" }}>
+          <b>BAR REPLAY</b>
+          <span className="num">
+            bar {Math.min(replayIndex, candles.length)} / {candles.length}
+            {viewCandles.length ? ` · ${new Date(viewCandles[viewCandles.length - 1].t).toLocaleString()}` : ""}
+          </span>
+          <Btn onClick={() => setReplayIndex((i) => (i === null ? i : Math.max(2, i - 1)))} title="Step back">
+            ◀
+          </Btn>
+          <Btn onClick={() => setReplayPlaying((p) => !p)} active={replayPlaying}>
+            {replayPlaying ? "Pause" : "Play"}
+          </Btn>
+          <Btn onClick={() => setReplayIndex((i) => (i === null ? i : Math.min(candles.length, i + 1)))} title="Step forward">
+            ▶
+          </Btn>
+          <select className="input py-0.5 text-[11px]" style={{ width: "auto" }} value={replaySpeed} onChange={(e) => setReplaySpeed(Number(e.target.value))} aria-label="Replay speed">
+            <option value={1000}>1 bar/s</option>
+            <option value={500}>2 bars/s</option>
+            <option value={200}>5 bars/s</option>
+            <option value={100}>10 bars/s</option>
+          </select>
+          <span className="text-[var(--text-muted)]">Future bars are hidden; indicators use only visible bars.</span>
+          <Btn className="ml-auto" onClick={() => { setReplayIndex(null); setReplayPlaying(false); }}>
+            Exit replay
+          </Btn>
         </div>
       ) : null}
       {series?.fallbackFrom ? (

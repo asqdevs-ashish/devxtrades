@@ -1,6 +1,7 @@
 import type { Candle } from "@/lib/market/types";
 import { sessionSegments, FOREX_SESSIONS, pipSizeFor } from "@/lib/market/sessions";
 import { applyChartType } from "./converters";
+import { valueArea } from "@/lib/indicators/math";
 import {
   ABCD_LABELS,
   distToSegment,
@@ -1059,8 +1060,10 @@ export class ChartEngine {
         else levels[i].down += share;
       }
     }
-    const maxVol = Math.max(...levels.map((l) => l.up + l.down), 1);
     const total = levels.reduce((s, l) => s + l.up + l.down, 0);
+    // No traded volume in this series (e.g. ECB/EIA reference data): a profile would be meaningless.
+    if (total <= 0) return;
+    const maxVol = Math.max(...levels.map((l) => l.up + l.down), 1);
     const rightEdge = plotW - 6;
     const maxWidth = Math.min(plotW * 0.22, 180);
     const ctx = this.ctx;
@@ -1078,18 +1081,15 @@ export class ChartEngine {
       ctx.fillStyle = level.up >= level.down ? "rgba(34,197,94,0.28)" : "rgba(239,68,68,0.28)";
       ctx.fillRect(rightEdge - w, y - h / 2, w, h);
     }
-    // Point of control + value area (70% of visible volume).
-    const sorted = [...levels].sort((a, b) => b.up + b.down - (a.up + a.down));
-    const poc = sorted[0];
-    let acc = 0;
-    const inside: number[] = [];
-    for (const l of sorted) {
-      if (acc >= total * 0.7) break;
-      acc += l.up + l.down;
-      inside.push(l.price);
+    // POC + standard 70% value area (expanded from the POC) + high/low volume nodes.
+    const va = valueArea(levels.map((l) => ({ price: l.price, volume: l.up + l.down })));
+    if (!va) {
+      ctx.restore();
+      return;
     }
-    const vah = inside.length ? Math.max(...inside) : poc.price;
-    const val = inside.length ? Math.min(...inside) : poc.price;
+    const poc = { price: va.poc };
+    const vah = va.vah;
+    const val = va.val;
     const drawLevel = (price: number, color: string, label: string, dashed: boolean) => {
       const y = this.yForPrice(price);
       ctx.strokeStyle = color;
@@ -1107,6 +1107,20 @@ export class ChartEngine {
     drawLevel(poc.price, "#f59e0b", `POC ${this.formatAxisPrice(poc.price)}`, false);
     drawLevel(vah, "#38bdf8", `VAH ${this.formatAxisPrice(vah)}`, true);
     drawLevel(val, "#38bdf8", `VAL ${this.formatAxisPrice(val)}`, true);
+    ctx.font = "8px ui-monospace, monospace";
+    ctx.textAlign = "left";
+    for (const p of va.hvn) {
+      const y = this.yForPrice(p);
+      ctx.fillStyle = "#a78bfa";
+      ctx.fillRect(rightEdge + 1, y - 1, 4, 2);
+      ctx.fillText("HVN", rightEdge - maxWidth - 26, y);
+    }
+    for (const p of va.lvn) {
+      const y = this.yForPrice(p);
+      ctx.fillStyle = "#64748b";
+      ctx.fillRect(rightEdge + 1, y - 1, 4, 2);
+      ctx.fillText("LVN", rightEdge - maxWidth - 26, y);
+    }
     ctx.restore();
   }
 
