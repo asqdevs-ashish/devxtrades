@@ -2,7 +2,6 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { PwaManager } from "@/components/PwaManager";
 import { Toaster } from "@/components/toast";
-import { ThemeManager } from "@/hooks/useTheme";
 
 export const metadata: Metadata = {
   title: { default: "DEVXTRADES", template: "%s · DEVXTRADES" },
@@ -41,20 +40,31 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
+// First paint: apply the cached colour theme (devxtrades-theme, written by ThemeManager — preset + mode + CSS
+// variables, nothing private) before React hydrates, so neither the app nor the sign-in page flashes the default.
+// Older installs only have the Dark/Light choice inside the workspace copy: honour that.
 const themeScript = `
 (function(){
   try {
+    var root = document.documentElement;
+    var cached = JSON.parse(localStorage.getItem('devxtrades-theme') || 'null');
+    if (cached && cached.vars) {
+      for (var k in cached.vars) if (k.indexOf('--') === 0) root.style.setProperty(k, cached.vars[k]);
+      if (cached.mode === 'light') root.classList.add('light');
+      root.dataset.theme = cached.preset || 'midnight';
+      root.dataset.mode = cached.mode === 'light' ? 'light' : 'dark';
+      root.style.colorScheme = cached.mode === 'light' ? 'light' : 'dark';
+      return;
+    }
     var raw = localStorage.getItem('devxtrades-v1') || localStorage.getItem('marketpulse-v1');
     var theme = 'dark';
     if (raw) {
       var parsed = JSON.parse(raw);
-      if (parsed && parsed.state && parsed.state.settings && parsed.state.settings.theme) {
-        theme = parsed.state.settings.theme;
-      }
+      if (parsed && parsed.state && parsed.state.settings && parsed.state.settings.theme) theme = parsed.state.settings.theme;
     }
     if (theme === 'system') theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-    if (theme === 'light') document.documentElement.classList.add('light');
-    document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
+    if (theme === 'light') root.classList.add('light');
+    root.style.colorScheme = theme === 'light' ? 'light' : 'dark';
   } catch (e) {}
 })();
 `;
@@ -69,7 +79,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {children}
         <Toaster />
         <PwaManager />
-        <ThemeManager />
       </body>
     </html>
   );

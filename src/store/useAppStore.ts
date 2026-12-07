@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { DEFAULT_THEME_PRESET, isThemePresetId, type ThemePresetId } from "@/lib/theme/presets";
 import { markStoreHydrated, serverStorage, STORE_KEY } from "@/lib/client/serverStorage";
 import type { AssetClass } from "@/lib/market/types";
 import type { ChartViewState, Drawing, DrawingMode, IndicatorConfig } from "@/lib/chart/types";
@@ -155,7 +156,12 @@ export const DEFAULT_WORKSPACE: WorkspaceLayout = {
 export type ThemeSetting = "dark" | "light" | "system";
 
 export interface AppSettings {
+  /** Appearance: Dark / Light / follow the operating system. */
   theme: ThemeSetting;
+  /** Appearance: colour theme preset (src/lib/theme/presets.ts). */
+  themePreset: ThemePresetId;
+  /** Version of the appearance settings shape (1 = preset + mode). */
+  themeVersion: number;
   dataMode: "live" | "demo";
   chartType:
     | "candles"
@@ -443,12 +449,19 @@ function legacyWorkspace(): Partial<WorkspaceLayout> {
   }
 }
 
+/** Unknown / removed theme presets fall back to the default instead of breaking the palette. */
+function sanitizeSettings(settings: AppSettings): AppSettings {
+  return isThemePresetId(settings.themePreset) ? settings : { ...settings, themePreset: DEFAULT_THEME_PRESET };
+}
+
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
       hydrated: false,
       settings: {
         theme: "dark",
+        themePreset: DEFAULT_THEME_PRESET,
+        themeVersion: 1,
         dataMode: "live",
         chartType: "candles",
         scaleMode: "linear",
@@ -833,7 +846,8 @@ export const useAppStore = create<AppState>()(
     {
       name: STORE_KEY,
       // v3: EMAs moved from per-chart indicator lists into the global `emaProfile` (same rule as SQLite migration 2).
-      version: 3,
+      // v4: appearance = colour theme preset + Dark/Light/System (settings.themePreset, settings.themeVersion).
+      version: 4,
       storage: createJSONStorage(() => serverStorage),
       migrate: (persisted, version) => {
         // v1 (MarketPulse) to v2 (DEVXTRADES): new slices get defaults, settings gain timezone/provider choice.
@@ -851,6 +865,18 @@ export const useAppStore = create<AppState>()(
           p = { ...p, emaProfile: out.emaProfile, indicators: out.indicators };
           delete p.customEmas;
         }
+        // v3 to v4: colour themes. Existing workspaces keep their Dark/Light choice and get the original palette.
+        if (version < 4) {
+          const settings = (p.settings ?? {}) as Partial<AppSettings>;
+          p = {
+            ...p,
+            settings: {
+              ...settings,
+              themePreset: isThemePresetId(settings.themePreset) ? settings.themePreset : DEFAULT_THEME_PRESET,
+              themeVersion: 1,
+            } as AppSettings,
+          };
+        }
         return p as unknown as AppState;
       },
       merge: (persisted, current) => {
@@ -860,7 +886,7 @@ export const useAppStore = create<AppState>()(
         return {
           ...current,
           ...rest,
-          settings: { ...current.settings, ...(p.settings ?? {}) },
+          settings: sanitizeSettings({ ...current.settings, ...(p.settings ?? {}) }),
           workspace: { ...current.workspace, ...legacyWorkspace(), ...(p.workspace ?? {}) },
           chartViews: p.chartViews ?? {},
           emaProfile: p.emaProfile ? normalizeProfile(p.emaProfile) : current.emaProfile,

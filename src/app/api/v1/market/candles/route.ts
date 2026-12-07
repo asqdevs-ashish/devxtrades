@@ -1,10 +1,15 @@
+import { requireApiSession } from "@/server/auth/guard";
 import { defaultDataMode, fetchSeries, type DataMode } from "@/lib/providers";
 import { cached } from "@/lib/providers/cache";
 import { getTimeframe } from "@/lib/market/timeframes";
 import { clamp, fail, internalError, ok, parseNumber } from "@/lib/api/respond";
 import type { NextRequest } from "next/server";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(req: NextRequest) {
+  const auth = await requireApiSession(req);
+  if (auth instanceof Response) return auth;
   const { searchParams } = new URL(req.url);
   const instrumentId = searchParams.get("instrument");
   const timeframe = searchParams.get("timeframe") ?? "1h";

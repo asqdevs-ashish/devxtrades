@@ -11,7 +11,13 @@
  *
  * Exit code 1 only when a provider YOU configured with a key fails (wrong key, wrong account, …) or the app is not
  * reachable. Public providers that are temporarily down and keyed providers you did not configure never fail it.
+ *
+ * The app's API needs the owner's sign-in. The script asks for the password (hidden input; the username defaults to
+ * AUTH_USERNAME), signs in WITHOUT "remember this device", runs the tests and signs that session out again.
+ * Non-interactive use (CI / tests): DEVX_USERNAME and DEVX_PASSWORD environment variables. The password is never
+ * printed or stored.
  */
+import readline from "node:readline";
 import { loadEnvFiles } from "./env.mjs";
 
 loadEnvFiles();
@@ -35,23 +41,118 @@ const SOURCE = { env: ".env.local", settings: "encrypted Settings", public: "pub
 /** Credits one Test spends on a free plan (see FREE_PROVIDER_SETUP.md). */
 const COST = { twelvedata: "uses 2 of 800 daily credits", alphavantage: "uses 1 of 25 daily requests" };
 
+/** Session of this run (cookie header + CSRF token), signed out again at the end. */
+const session = { cookie: "", csrf: "" };
+
 async function call(path, init = {}, timeoutMs = 10_000) {
-  const res = await fetch(`${base}${path}`, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  const headers = new Headers(init.headers);
+  if (session.cookie) headers.set("cookie", session.cookie);
+  if (session.csrf && init.method && init.method !== "GET") headers.set("x-csrf-token", session.csrf);
+  const res = await fetch(`${base}${path}`, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body?.error?.message || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(body?.error?.message || `HTTP ${res.status}`), { status: res.status, code: body?.error?.code });
   return body;
 }
 
-console.log(`${paint(1, "DEVXTRADES provider check")} → ${base}  (tests run inside the app; keys are never printed)\n`);
-let catalog;
-try {
-  catalog = await call("/api/v1/settings/providers");
-} catch (err) {
+function ask(question, hidden) {
+  if (!process.stdin.isTTY) return Promise.resolve("");
+  if (!hidden) {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    return new Promise((done) => rl.question(question, (a) => (rl.close(), done(a))));
+  }
+  return new Promise((done) => {
+    process.stdout.write(question);
+    const stdin = process.stdin;
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding("utf8");
+    let value = "";
+    const onData = (chunk) => {
+      for (const ch of chunk) {
+        if (ch === "\u0003") {
+          stdin.setRawMode(false);
+          process.stdout.write("\nCancelled.\n");
+          process.exit(130);
+        } else if (ch === "\r" || ch === "\n" || ch === "\u0004") {
+          stdin.setRawMode(false);
+          stdin.pause();
+          stdin.off("data", onData);
+          process.stdout.write("\n");
+          done(value);
+          return;
+        } else if (ch === "\u007f" || ch === "\b") value = value.slice(0, -1);
+        else if (ch >= " ") value += ch;
+      }
+    };
+    stdin.on("data", onData);
+  });
+}
+
+function unreachable(err) {
   const why = err?.name === "TimeoutError" ? "timed out" : err instanceof Error ? err.message : String(err);
   console.log(`${paint(31, "App not reachable")} at ${base} (${why}).`);
   console.log("Start DEVXTRADES first in another terminal (`npm run dev` or `npm run build && npm start`), then rerun.");
   console.log("Different address? Set APP_URL in .env.local or pass --url=http://127.0.0.1:PORT");
   process.exit(1);
+}
+
+async function signIn() {
+  let username = process.env.DEVX_USERNAME?.trim() || "";
+  let password = process.env.DEVX_PASSWORD ?? "";
+  if (!password) {
+    if (!process.stdin.isTTY) {
+      console.log(`${paint(31, "Sign-in needed:")} run this in a terminal (it asks for your password), or set DEVX_USERNAME and DEVX_PASSWORD.`);
+      process.exit(1);
+    }
+    const fallback = process.env.AUTH_USERNAME?.trim() || "";
+    if (!username) username = (await ask(`Username${fallback ? ` [${fallback}]` : ""}: `, false)).trim() || fallback;
+    password = await ask("Password (hidden): ", true);
+  }
+  if (!username) username = process.env.AUTH_USERNAME?.trim() || "";
+  let res;
+  try {
+    res = await fetch(`${base}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password, remember: false }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    unreachable(err);
+  }
+  password = "";
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    const msg = body?.error?.message || `HTTP ${res.status}`;
+    console.log(`${paint(31, "Sign-in failed:")} ${msg}`);
+    process.exit(1);
+  }
+  const cookies = res.headers.getSetCookie().map((c) => c.split(";")[0]);
+  session.cookie = cookies.join("; ");
+  session.csrf = cookies.find((c) => /^(__Host-)?devx_csrf=/.test(c))?.split("=").slice(1).join("=") ?? "";
+}
+
+async function signOut() {
+  if (!session.cookie) return;
+  await call("/api/auth/logout", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scope: "this" }) }).catch(() => undefined);
+  session.cookie = "";
+}
+
+console.log(`${paint(1, "DEVXTRADES provider check")} → ${base}  (tests run inside the app; keys are never printed)\n`);
+// Reachability first (public), so nobody is asked for a password when the app is not running.
+try {
+  const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+} catch (err) {
+  unreachable(err);
+}
+await signIn();
+let catalog;
+try {
+  catalog = await call("/api/v1/settings/providers");
+} catch (err) {
+  await signOut();
+  unreachable(err);
 }
 if (catalog.encryptionKey && catalog.encryptionKey.decryptsStored === false) {
   console.log(`${paint(31, "Encryption key problem:")} ${catalog.encryptionKey.message}\n`);
@@ -107,4 +208,5 @@ console.log(
 );
 if (failures) console.log(paint(31, `${failures} provider(s) you configured with a key did not connect — fix the key/account above.`));
 else console.log("Providers that are not configured are optional: the app runs without them.");
+await signOut();
 process.exit(failures ? 1 : 0);

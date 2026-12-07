@@ -1,3 +1,4 @@
+import { requireApiSession } from "@/server/auth/guard";
 import { ALL_INSTRUMENTS, instrumentsFor, searchInstruments } from "@/lib/market/instruments";
 import type { AssetClass } from "@/lib/market/types";
 import { isProviderConfigured, defaultDataMode } from "@/lib/providers";
@@ -6,7 +7,11 @@ import type { NextRequest } from "next/server";
 
 const CLASSES: AssetClass[] = ["forex", "crypto", "commodity"];
 
+export const dynamic = "force-dynamic";
+
 export async function GET(req: NextRequest) {
+  const auth = await requireApiSession(req);
+  if (auth instanceof Response) return auth;
   const { searchParams } = new URL(req.url);
   const assetClass = searchParams.get("assetClass");
   if (assetClass && !CLASSES.includes(assetClass as AssetClass)) {

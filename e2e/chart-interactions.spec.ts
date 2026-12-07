@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./fixtures";
+import { signedInContext } from "./fixtures";
 import { DRAWING_TOOLS, VARIABLE_POINTS } from "../src/lib/chart/drawings";
 import { localState, openWorkspace, serverState, waitForSync } from "./helpers";
 
@@ -259,7 +260,7 @@ test.describe("Chart interactions", () => {
     await expect.poll(async () => (await eng(page)).bars, { timeout: 30_000 }).toBeGreaterThan(50);
     expect((await localState(page)).settings.drawingMode).toBe("stay");
     await page.goto("/settings");
-    await page.getByRole("button", { name: /Chart & theme/ }).click();
+    await page.getByRole("button", { name: /Chart & drawing/ }).click();
     const radio = page.getByRole("radio", { name: /Return to Cursor After Drawing/ });
     await radio.check();
     await expect(radio).toBeChecked();
@@ -690,7 +691,10 @@ test.describe("Chart interactions", () => {
 
   test("a change is kept even when the tab is closed immediately", async ({ browser }, testInfo) => {
     test.skip(testInfo.project.name === "mobile", "desktop toolbar");
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: testInfo.project.use.baseURL });
+    const context = await signedInContext(
+      await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: testInfo.project.use.baseURL }),
+      new URL(testInfo.project.use.baseURL!).origin,
+    );
     const page = await context.newPage();
     await openChart(page);
     await page.getByRole("button", { name: "4h", exact: true }).first().click();

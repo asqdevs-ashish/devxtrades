@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { awayFromMinuteEdge, byEndpoint, perMinute, startTdServer, stopServer, tdUsage, writeReport, type TdServer, type UpstreamCall } from "./support/td-server";
 
 /**

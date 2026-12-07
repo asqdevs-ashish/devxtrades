@@ -169,16 +169,30 @@ export interface ChartTheme {
   border: string;
   up: string;
   down: string;
+  /** Volume bars (#rrggbbaa). */
+  volumeUp: string;
+  volumeDown: string;
   crosshair: string;
   selection: string;
+  /** Secondary accent: volume-profile POC, highlights. */
+  accent2: string;
   watermark: string;
   /** Crosshair / axis tag background and text (kept high-contrast in both themes). */
   labelBg: string;
   labelText: string;
+  /** Hover tooltip box. */
+  tooltipBg: string;
+  tooltipText: string;
   /** Pane separator / axis hover highlight. */
   hover: string;
+  /** Line between the price pane and indicator panes. */
+  paneSeparator: string;
   /** Default colour for new drawings in this theme. */
   drawing: string;
+  /** Theme colours for drawing types that have their own default (Gann, Elliott …). */
+  drawingPalette: string[];
+  /** Theme colours for new indicator lines. */
+  indicatorPalette: string[];
 }
 
 /** Vertical scale of one pane. `auto` fits the visible data; otherwise min/max were set by the user. */

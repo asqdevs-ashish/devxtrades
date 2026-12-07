@@ -22,7 +22,7 @@ feature that is not implemented in this build. Nothing below is presented as wor
 | FX volume | Tick volume (OANDA, BiQuote) or none; labelled — never shown as centralised volume. |
 | Volume profile | Visible-range profile only; needs real volume (hidden for reference series). No fixed-range or session profile. |
 | Redistribution | Personal use only. No provider licence permits public redistribution on the free tiers. |
-| Binance access | Works from this PC (2026-12-01). Binance is geo-blocked in some countries. |
+| Binance access | Works from this PC (2026-12-01). Binance is geo-blocked in some countries; its public REST API is commonly reported to refuse US addresses (HTTP 451). Candles are fetched by the server, so on Vercel the Functions region matters: `vercel.json` pins it to Mumbai (`bom1`). Not verified on a real Vercel deployment. |
 
 ## 2. Charting & drawings
 
@@ -64,8 +64,12 @@ feature that is not implemented in this build. Nothing below is presented as wor
 
 - The worker runs inside the DEVXTRADES Node process: **paused** when the process stops or Windows sleeps; nothing
   runs while the PC is off.
-- Web Push requires `npm run vapid` and a secure origin (`localhost` works; phones on LAN need HTTPS, not
-  provided).
+- **On Vercel** there is no long-running process: alerts are checked by the open browser, and by
+  `/api/cron/alerts` only when a scheduler calls it. Vercel Cron on Hobby runs at most **once a day**, so frequent
+  checks with the browser closed need an external free scheduler (or Vercel Pro, which is paid and not configured).
+  No scheduler is set up by this project.
+- Web Push requires `npm run vapid` and a secure origin (`localhost` works; phones on LAN need HTTPS, which a
+  Vercel deployment provides).
 - Email / webhook / Telegram delivery: not implemented.
 - Alert timeframes on end-of-day sources evaluate on daily bars only.
 
@@ -101,7 +105,35 @@ feature that is not implemented in this build. Nothing below is presented as wor
 ## 7. Platform
 
 - iPhone "Add to Home Screen" and Android install need HTTPS from the phone's point of view; this local setup
-  serves plain HTTP on 127.0.0.1. Windows desktop install (Chrome/Edge) works on `http://localhost`.
-- Single user by design: no accounts or authentication. Don't expose the server to the internet.
+  serves plain HTTP on 127.0.0.1 (a Vercel deployment serves HTTPS). Windows desktop install (Chrome/Edge) works on
+  `http://localhost`.
+- **Single owner** by design: one username + password, no sign-up, no roles, no second user, no password-reset email
+  (edit `AUTH_PASSWORD` in `.env.local` / Vercel and restart). No two-factor authentication.
+- `AUTH_PASSWORD` sits in plain text in `.env.local` (git-ignored, server-only) and in Vercel's encrypted env vars; it
+  is never sent to the browser, logged or stored in the database. Anyone who can read that file can sign in — keep
+  the PC account private. To keep only a hash on disk, use the optional `npm run auth:setup` (`AUTH_PASSWORD_HASH`).
+- The sign-in lockout has a global counter (4× the per-address limit): an attacker using many addresses can keep
+  the owner out for the lockout period (default 15 min); they still cannot guess the password.
+- Browsers tested: **Chromium only** (Playwright desktop Chrome 1440×900, Pixel 7 emulation and the 10 responsive
+  viewports). Microsoft Edge uses the same engine but was not run separately; Safari / iPhone Home-Screen PWA, Firefox
+  and installed Android / desktop PWAs were not tested on real devices.
+- Sessions are per host: signing in on `<project>.vercel.app` and on a custom domain are separate sessions.
+- "Remember this device" is a cookie in one browser profile. Another browser, profile, private window or clearing
+  cookies needs a new sign-in (no device fingerprinting by design).
+
+## 8. Vercel / Turso deployment
+
+- **No real Vercel deployment has been made or tested.** What was verified locally: production build, Turso mode
+  against a local libSQL file (`file:` URL, the same `@libsql/client` code path), `VERCEL=1` without Turso refusing
+  with a clear error and no file, cron secret handling, service worker never caching private pages. A real
+  `libsql://` Turso database, Vercel's runtime, region and environment variables are **not tested**.
+- File backups (Settings → Data & backup → Create backup / Restore) are unavailable in Turso mode (no disk); use
+  `npm run db:turso -- export`, Settings → Export JSON or Turso's point-in-time restore (Free: 1 day).
+- Turso Free blocks the database (no overage billing) when a monthly quota is exceeded (500 M rows read, 10 M rows
+  written, 5 GB) until the next month or an upgrade. Normal personal use stays far below.
+- Vercel Hobby runtime logs are kept 1 hour.
+- Migrations are never applied automatically to Turso: after an update with a new migration the app answers
+  `DB_SCHEMA_OUTDATED` until `npm run db:turso -- migrate` has run.
+- Preview deployments get no database unless you configure a separate Turso database for them.
 - The Next.js dev server's offline mode is not representative; offline behaviour is tested against the
   production build (`npm run build && npm start`).

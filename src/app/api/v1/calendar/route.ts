@@ -1,3 +1,4 @@
+import { requireApiSession } from "@/server/auth/guard";
 import { ok } from "@/lib/api/respond";
 import type { NextRequest } from "next/server";
 
@@ -12,6 +13,8 @@ export const dynamic = "force-dynamic";
  * calendar websites is out of policy. See FREE_API_RESEARCH.md §1.
  */
 export async function GET(req: NextRequest) {
+  const auth = await requireApiSession(req);
+  if (auth instanceof Response) return auth;
   const { searchParams } = new URL(req.url);
   const from = searchParams.get("from") ?? new Date().toISOString().slice(0, 10);
   const to = searchParams.get("to") ?? new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);

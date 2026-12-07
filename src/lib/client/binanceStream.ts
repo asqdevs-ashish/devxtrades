@@ -8,17 +8,28 @@ export interface StreamState {
   lastError: string | null;
 }
 
+/** A socket that stays open this long counts as healthy (the reconnect backoff starts over). */
+const STABLE_OPEN_MS = 10_000;
+
 /**
  * Binance public combined-stream client.
  * - Pings are answered by the browser automatically; the server also sends pings every 20s.
  * - We rotate the socket every 21 hours, before Binance's 24h forced disconnect.
- * - Reconnect uses exponential backoff with jitter.
+ * - Reconnect uses exponential backoff with jitter. The backoff starts over only once a socket proved healthy (a message
+ *   arrived, or it stayed open for 10 s): a server that accepts and at once drops the connection is retried less and
+ *   less often instead of about once a second.
+ * - Events from a socket that has been replaced (rotation, restart) are ignored, so a late `close` from the old socket
+ *   never schedules a second connection.
+ * - `restart()` replaces a socket that stopped delivering data without closing (half-open connection);
+ *   `reconnectNow()` skips the backoff when the network comes back or the tab becomes visible again.
+ * Callers refetch the bars missed while disconnected when the state returns to "open" (see useMarketSeries).
  */
 export class BinanceStream {
   private ws: WebSocket | null = null;
   private url: string;
   private closed = false;
   private reconnectAttempt = 0;
+  private openedAt = 0;
   private rotationTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private state: StreamState = { status: "closed", lastMessageAt: null, reconnects: 0, lastError: null };
@@ -40,19 +51,25 @@ export class BinanceStream {
 
   private open(): void {
     if (this.closed) return;
+    this.openedAt = 0; // set when THIS socket opens; a socket that never opens is not "stable"
     this.setState({ status: this.reconnectAttempt === 0 ? "connecting" : "reconnecting" });
+    let ws: WebSocket;
     try {
-      this.ws = new WebSocket(this.url);
+      ws = new WebSocket(this.url);
     } catch (err) {
       this.scheduleReconnect(err instanceof Error ? err.message : "WebSocket failed");
       return;
     }
-    this.ws.onopen = () => {
-      this.reconnectAttempt = 0;
+    this.ws = ws;
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.openedAt = Date.now();
       this.setState({ status: "open", lastError: null });
       this.scheduleRotation();
     };
-    this.ws.onmessage = (event) => {
+    ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
+      this.reconnectAttempt = 0; // data arrives: this connection works
       this.setState({ lastMessageAt: Date.now() });
       let msg: BinanceCombinedMessage;
       try {
@@ -82,14 +99,19 @@ export class BinanceStream {
         if (Number.isFinite(bid) && Number.isFinite(ask)) this.onBook?.(bid, ask);
       }
     };
-    this.ws.onerror = () => {
+    ws.onerror = () => {
+      if (this.ws !== ws) return;
       this.setState({ status: "error", lastError: "WebSocket error" });
     };
-    this.ws.onclose = () => {
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
       if (this.closed) {
         this.setState({ status: "closed" });
         return;
       }
+      if (this.openedAt && Date.now() - this.openedAt >= STABLE_OPEN_MS) this.reconnectAttempt = 0;
+      this.openedAt = 0;
       this.scheduleReconnect("Connection closed by server");
     };
   }
@@ -113,6 +135,27 @@ export class BinanceStream {
     this.open();
   }
 
+  /** Drop a socket that stopped delivering data (no close event ever arrives on a half-open connection). */
+  restart(reason: string): void {
+    if (this.closed) return;
+    const old = this.ws;
+    this.ws = null;
+    try {
+      old?.close(4000, "stale");
+    } catch {
+      /* ignore */
+    }
+    this.scheduleReconnect(reason);
+  }
+
+  /** The network is back or the tab is visible again: retry now instead of waiting out the backoff. */
+  reconnectNow(): void {
+    if (this.closed || this.ws) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.open();
+  }
+
   private scheduleReconnect(reason: string): void {
     if (this.closed) return;
     this.reconnectAttempt += 1;
@@ -123,7 +166,10 @@ export class BinanceStream {
       lastError: reason,
     });
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = setTimeout(() => this.open(), delay);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.open();
+    }, delay);
   }
 
   private setState(patch: Partial<StreamState>): void {

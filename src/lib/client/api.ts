@@ -1,4 +1,6 @@
 import type { AssetClass, CandleSeries, Instrument, OrderBook, Quote } from "@/lib/market/types";
+// Installs the CSRF header / signed-out redirect for every same-origin request (idempotent).
+import "./authFetch";
 
 const BASE = "/api/v1";
 
@@ -254,6 +256,9 @@ export interface ProviderStatusResponse {
     error?: string;
   }>;
   redistribution: { verified: boolean; note: string };
+  /** Secret-free: mode (sqlite / turso / invalid), engine and host or file path. */
+  database?: { mode: "sqlite" | "turso" | "invalid"; engine: string; location: string; error?: string };
+  deployment?: { vercel: boolean; environment: string };
 }
 
 export async function fetchStatus(): Promise<ProviderStatusResponse> {
@@ -267,11 +272,24 @@ export interface ServerCheck {
   error: string | null;
 }
 
+/**
+ * Server probe. Signed-in pages call the real status check (database, providers), so a server that runs but fails
+ * shows "running but its status check failed: <reason>". The public pages (sign-in, offline) have no session and use
+ * the public /api/health instead. A signed-out or not-configured answer is not a server failure: the sign-in redirect
+ * or the setup notice handles it.
+ */
 export async function checkServer(): Promise<ServerCheck> {
+  const publicPage = typeof window !== "undefined" && ["/login", "/offline"].includes(window.location.pathname);
   try {
-    await fetchStatus();
+    if (publicPage) {
+      const res = await fetch("/api/health", { cache: "no-store" });
+      if (!res.ok) throw await apiErrorFrom(res, "/api/health");
+    } else {
+      await fetchStatus();
+    }
     return { reachable: true, error: null };
   } catch (err) {
+    if (err instanceof ApiError && (err.code === "UNAUTHENTICATED" || err.code === "AUTH_NOT_CONFIGURED")) return { reachable: true, error: null };
     if (err instanceof ApiError) return { reachable: true, error: err.message };
     return { reachable: false, error: err instanceof Error ? err.message : "No answer from the server" };
   }

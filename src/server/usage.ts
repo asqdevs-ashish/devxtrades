@@ -1,4 +1,4 @@
-import { getDb } from "./db";
+import { getDb, writeBehind } from "./db";
 import { ProviderError, type ProviderId } from "@/lib/market/types";
 
 /**
@@ -92,16 +92,15 @@ function dailyCount(provider: string, day = utcDay()): { requests: number; rateL
 }
 
 function bump(provider: string, column: "requests" | "rate_limited", by = 1): void {
-  try {
-    getDb()
-      .prepare(
-        `INSERT INTO api_usage (provider, day, ${column}) VALUES (?, ?, ?)
+  // writeBehind never throws: usage tracking must never break a data request. In turso mode the daily count is also
+  // persisted so every Function instance (and a redeploy) sees the same free-tier budget.
+  writeBehind([
+    {
+      sql: `INSERT INTO api_usage (provider, day, ${column}) VALUES (?, ?, ?)
          ON CONFLICT(provider, day) DO UPDATE SET ${column} = ${column} + excluded.${column}`,
-      )
-      .run(provider, utcDay(), by);
-  } catch {
-    /* usage tracking must never break a data request */
-  }
+      args: [provider, utcDay(), by],
+    },
+  ]);
 }
 
 /**

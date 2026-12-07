@@ -12,7 +12,7 @@ import type { FeedStatus } from "@/lib/market/types";
 import { useMarketSeries } from "@/hooks/useMarketSeries";
 import { useStatus } from "@/hooks/useStatus";
 import { useOnlineStatus } from "@/hooks/useQuotes";
-import { useResolvedTheme } from "@/hooks/useTheme";
+import { useChartTheme } from "@/hooks/useTheme";
 import { formatCompact } from "@/lib/market/sessions";
 import { Btn, IconBtn, StatusBadge } from "../ui";
 import { PROVIDER_LABELS } from "@/lib/providers/catalog";
@@ -116,7 +116,13 @@ export function ChartPanel({
   const setChartView = useAppStore((s) => s.setChartView);
   const upsertAlert = useAppStore((s) => s.upsertAlert);
   const favourites = useAppStore((s) => s.favouriteInstruments);
-  const themeMode = useResolvedTheme();
+  // Canvas colours of the active colour theme (preview included). Changing it repaints only: zoom, history,
+  // drawings, EMAs and indicators are untouched.
+  const chartTheme = useChartTheme();
+  const chartThemeRef = useRef(chartTheme);
+  useEffect(() => {
+    chartThemeRef.current = chartTheme;
+  }, [chartTheme]);
 
   const activeSlotIndex = useAppStore((s) => s.activeSlot);
   const isActive = activeSlotIndex === slotIndex;
@@ -230,7 +236,7 @@ export function ChartPanel({
         showVolume: st.showVolume,
         showSessions: st.showSessions,
         showVolumeProfile: st.showVolumeProfile,
-        themeMode: document.documentElement.classList.contains("light") ? "light" : "dark",
+        theme: chartThemeRef.current,
         precision: instrument?.pricePrecision ?? 2,
         drawingMode: st.drawingMode ?? "return",
         paneWeights: st.paneWeights ?? {},
@@ -295,7 +301,7 @@ export function ChartPanel({
       showVolumeProfile: settings.showVolumeProfile,
       drawingsVisible: !hidden,
       drawingsLocked: locked,
-      themeMode,
+      theme: chartTheme,
       precision: instrument?.pricePrecision ?? 2,
       magnet: settings.magnet,
       drawingMode: settings.drawingMode ?? "return",
@@ -309,7 +315,7 @@ export function ChartPanel({
         quoteCurrency: instrument?.quote,
       },
     });
-  }, [settings, hidden, locked, instrument, themeMode]);
+  }, [settings, hidden, locked, instrument, chartTheme]);
 
   // Data → engine. A symbol/timeframe switch first saves the old chart's view, clears the canvas, and restores the
   // saved view of the new chart when its candles arrive. Ticks on the same chart never reset the view.
@@ -671,7 +677,7 @@ export function ChartPanel({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--bg)]" ref={wrapRef}>
       {/* Header */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border)] bg-[var(--panel)] px-2 py-1.5">
+      <div className="chart-header flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border)] bg-[var(--panel)] px-2 py-1.5">
         <button
           className="flex items-center gap-1.5 rounded px-1.5 py-0.5 hover:bg-[var(--panel-2)]"
           onClick={() => setShowSearch(true)}
@@ -701,7 +707,7 @@ export function ChartPanel({
           </span>
         </div>
         {quote && Number.isFinite(quote.bid ?? NaN) ? (
-          <span className="num hidden text-[10px] text-[var(--text-muted)] sm:inline">
+          <span className="chart-bidask num hidden text-[10px] text-[var(--text-muted)] sm:inline">
             B {quote.bid?.toFixed(precision)} · A {quote.ask?.toFixed(precision)} ·{" "}
             {quote.bid && quote.ask
               ? instrument?.pipSize
@@ -815,7 +821,7 @@ export function ChartPanel({
       </div>
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border)] bg-[var(--bg-elev)] px-2 py-1">
+      <div className="chart-toolbar flex flex-wrap items-center gap-1 border-b border-[var(--border)] bg-[var(--bg-elev)] px-2 py-1">
         <div className="mask-fade flex items-center gap-0.5 overflow-x-auto">
           {QUICK_TIMEFRAMES.map((tf) => (
             <button
@@ -926,7 +932,7 @@ export function ChartPanel({
         </div>
       ) : null}
       {replayIndex !== null ? (
-        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[color-mix(in_srgb,#a78bfa_10%,transparent)] px-3 py-1 text-[11px]" style={{ color: "#a78bfa" }}>
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--demo)_10%,transparent)] px-3 py-1 text-[11px]" style={{ color: "var(--demo)" }}>
           <b>BAR REPLAY</b>
           <span className="num">
             bar {Math.min(replayIndex, candles.length)} / {candles.length}
@@ -971,7 +977,7 @@ export function ChartPanel({
         </div>
       ) : null}
       {settings.dataMode === "demo" ? (
-        <div className="border-b border-[var(--border)] bg-[color-mix(in_srgb,#a78bfa_10%,transparent)] px-3 py-1.5 text-[11px]" style={{ color: "#a78bfa" }}>
+        <div className="border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--demo)_10%,transparent)] px-3 py-1.5 text-[11px]" style={{ color: "var(--demo)" }}>
           DEMO mode — simulated prices. Not a live market feed and never mixed with live data.
         </div>
       ) : null}

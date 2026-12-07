@@ -1,12 +1,12 @@
-import type { NextRequest } from "next/server";
+import type { NextRequest, NextResponse } from "next/server";
 import { fail } from "./respond";
 
 /**
  * Mutating endpoints only accept same-origin browser requests (or local tools that send no Origin /
- * Sec-Fetch-Site header). This blocks a random website open in another tab from POSTing to
- * http://localhost:3000 and changing provider keys or resetting data.
+ * Sec-Fetch-Site header). Together with the SameSite=Lax session cookie and the per-session CSRF token
+ * (src/server/auth/guard.ts) this blocks another website from changing provider keys or resetting data.
  */
-export function rejectCrossSite(req: NextRequest | Request): Response | null {
+export function rejectCrossSite(req: NextRequest | Request): NextResponse | null {
   const site = req.headers.get("sec-fetch-site");
   if (site && site !== "same-origin" && site !== "none") {
     return fail(403, "CROSS_SITE", "Cross-site requests are not allowed");

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { openWorkspace, serverState, waitForSync } from "./helpers";
 
 test.describe("PWA", () => {

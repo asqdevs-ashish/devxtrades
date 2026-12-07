@@ -95,10 +95,10 @@ function respond(status: number, body: unknown, headers: Record<string, string> 
   return new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   bqMod.resetBiquoteState();
   clearProviderCache();
-  for (const p of ["twelvedata", "oanda", "alphavantage", "biquote"] as const) creds.removeProviderConfig(p);
+  for (const p of ["twelvedata", "oanda", "alphavantage", "biquote"] as const) await creds.removeProviderConfig(p);
   for (const k of ENV) delete process.env[k];
   creds.invalidateProviderConfig();
   market = "open";

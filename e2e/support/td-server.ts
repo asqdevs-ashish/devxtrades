@@ -2,6 +2,7 @@ import { spawn, execSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
+import { testAuthEnv } from "./testAuth";
 
 /**
  * Starts a SEPARATE `next start` (the build made by the main webServer) with the test-only preload
@@ -63,7 +64,11 @@ export async function startTdServer(
       NODE_OPTIONS: [process.env.NODE_OPTIONS ?? "", `--import=${MOCK}`, ...(opts.imports ?? []).map((p) => `--import=${pathToFileURL(path.resolve(p)).href}`)].join(" ").trim(),
       TD_MOCK_LOG: path.resolve(logFile),
       SQLITE_DATABASE_PATH: db,
+      DATABASE_MODE: "sqlite",
+      TURSO_DATABASE_URL: "",
+      TURSO_AUTH_TOKEN: "",
       DEVXTRADES_DISABLE_WORKER: "true",
+      ...testAuthEnv(),
       ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -73,7 +78,7 @@ export async function startTdServer(
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 120; i++) {
     try {
-      if ((await fetch(`${url}/api/v1/state`)).ok) {
+      if ((await fetch(`${url}/api/health`)).ok) {
         return {
           url,
           child,

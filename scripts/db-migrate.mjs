@@ -22,8 +22,13 @@ db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
 db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)");
 const applied = new Set(db.prepare("SELECT version FROM schema_migrations").all().map((r) => r.version));
 let count = 0;
+const allowDestructive = process.argv.includes("--allow-destructive");
 for (const m of MIGRATIONS) {
   if (applied.has(m.version)) continue;
+  if (m.destructive && !allowDestructive) {
+    console.error(`migration ${m.version} ${m.name} removes or rewrites data: back up first (npm run db:backup), then run npm run db:migrate -- --allow-destructive`);
+    process.exit(1);
+  }
   db.exec("BEGIN");
   try {
     db.exec(m.sql);

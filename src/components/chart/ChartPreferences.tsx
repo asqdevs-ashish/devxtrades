@@ -3,6 +3,7 @@
 import { useAppStore, type ThemeSetting } from "@/store/useAppStore";
 import { CHART_TYPE_LABELS, type ChartType, type DrawingMode, type ScaleMode } from "@/lib/chart/types";
 import { Toggle } from "../ui";
+import { ThemeSwatchRow } from "../theme/ThemeCards";
 
 function Section({ title, children, hint }: { title: string; children: React.ReactNode; hint?: string }) {
   return (
@@ -55,6 +56,10 @@ export function ChartPreferences({ compact = false }: { compact?: boolean }) {
   const updateSettings = useAppStore((s) => s.updateSettings);
   return (
     <div className={`flex flex-col ${compact ? "gap-4" : "gap-5"}`}>
+      <Section title="Colour theme" hint="12 themes, each with dark and light. More in Settings → Appearance.">
+        <ThemeSwatchRow showMode={false} />
+      </Section>
+
       <Section title="Theme">
         <Choice<ThemeSetting>
           name="Theme"

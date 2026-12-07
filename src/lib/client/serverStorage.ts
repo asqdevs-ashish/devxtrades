@@ -1,5 +1,7 @@
 "use client";
 
+// CSRF header on the state PUT (also when it runs before the app layout mounted).
+import "./authFetch";
 import type { StateStorage } from "zustand/middleware";
 
 /**
@@ -28,6 +30,14 @@ export function markStoreHydrated(): void {
   hydrated = true;
 }
 let queued: string | null = null;
+/** Set by sign-out: no more local copies or server pushes from this page (it is about to leave for /login). */
+let suspended = false;
+export function suspendStateSync(): void {
+  suspended = true;
+  if (timer) clearTimeout(timer);
+  timer = null;
+  queued = null;
+}
 /** Incremented on every local write; a successful push only clears the "pending" flag if nothing changed since. */
 let localVersion = 0;
 
@@ -51,6 +61,7 @@ function safeLocal(): Storage | null {
 }
 
 async function pushToServer(value: string): Promise<boolean> {
+  if (suspended) return false;
   let parsed: { state?: Record<string, unknown>; version?: number };
   try {
     parsed = JSON.parse(value);
@@ -142,6 +153,14 @@ export const serverStorage: StateStorage = {
     const timer = setTimeout(() => controller.abort(), 4000);
     try {
       const res = await fetch("/api/v1/state", { cache: "no-store", signal: controller.signal });
+      const code = res.status === 401 || res.status === 503 ? await res.clone().json().then((b: { error?: { code?: string } }) => b?.error?.code).catch(() => undefined) : undefined;
+      if (code === "UNAUTHENTICATED" || code === "AUTH_NOT_CONFIGURED") {
+        // Signed out: this page is leaving for /login. Never write defaults or push anything from here — a "pending"
+        // default copy would overwrite the saved workspace after the next sign-in. (The offline 503 from the service
+        // worker has code OFFLINE and keeps the normal offline behaviour.)
+        suspendStateSync();
+        return cached ?? legacy;
+      }
       if (res.ok) {
         const data = (await res.json()) as { state: Record<string, unknown>; version: number; updatedAt: number | null };
         if (pending && cached) {
@@ -169,7 +188,7 @@ export const serverStorage: StateStorage = {
     return cached ?? legacy;
   },
   setItem(name, value) {
-    if (!hydrated) return;
+    if (!hydrated || suspended) return;
     localVersion += 1;
     try {
       const local = safeLocal();

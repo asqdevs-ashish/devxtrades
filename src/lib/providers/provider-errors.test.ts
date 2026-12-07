@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { NextRequest } from "next/server";
 
 /**
  * Provider selection must never take the market-data API down, and must never pick a source that cannot serve the
@@ -30,6 +31,12 @@ for (const k of KEYED_ENV) delete process.env[k];
 // still the situation with BIQUOTE_ENABLED=false). BiQuote enabled is covered in biquote.test.ts.
 process.env.BIQUOTE_ENABLED = "false";
 
+// Route handlers are called directly here (provider behaviour, not sign-in): stand in a valid owner session.
+// Authentication itself is covered by src/server/auth/auth.test.ts and e2e/auth.spec.ts.
+vi.mock("@/server/auth/guard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/auth/guard")>()),
+  requireApiSession: async () => ({ id: "unit", idHash: "unit", remember: true, createdAt: 0, lastSeenAt: 0, expiresAt: Date.now() + 60_000, label: "unit test" }),
+}));
 const { closeDb, getDb } = await import("@/server/db");
 const usage = await import("@/server/usage");
 const creds = await import("@/server/credentials");
@@ -67,12 +74,12 @@ const INVALID_KEY_BODY = {
   status: "error",
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   td.resetTwelveDataCache();
   usage.resetUsageRuntime();
   clearProviderCache();
   getDb().prepare("DELETE FROM api_usage").run();
-  for (const p of ["twelvedata", "oanda", "alphavantage"] as const) creds.removeProviderConfig(p);
+  for (const p of ["twelvedata", "oanda", "alphavantage"] as const) await creds.removeProviderConfig(p);
   for (const k of KEYED_ENV) delete process.env[k];
   creds.invalidateProviderConfig();
   upstream = "offline";
@@ -179,7 +186,7 @@ describe("root cause: provider config objects cached by an older module version"
   it("/market/status answers 200 with a stale memo entry (no false 'cannot reach the server')", async () => {
     configureTwelveData();
     plantPreOptionsConfig();
-    const res = await statusRoute.GET();
+    const res = await statusRoute.GET(new NextRequest("http://127.0.0.1/api/v1/market/status"));
     expect(res.status).toBe(200);
     const body = (await res.json()) as { providers: Array<{ provider: string; plan?: { plan: string; commodities: boolean }; assetClasses: string[] }> };
     const tdStatus = body.providers.find((p) => p.provider === "twelvedata")!;
@@ -294,7 +301,7 @@ describe("plan detection that throws is contained (fail closed, rest of the API 
     expect(statuses.filter((s) => s.error)).toHaveLength(1);
 
     plantUnreadablePlan();
-    expect((await statusRoute.GET()).status).toBe(200);
+    expect((await statusRoute.GET(new NextRequest("http://127.0.0.1/api/v1/market/status"))).status).toBe(200);
   });
 });
 

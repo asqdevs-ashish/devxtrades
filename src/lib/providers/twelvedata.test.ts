@@ -82,7 +82,7 @@ function stubFetch() {
   );
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   calls = [];
   mode = "ok";
   td.resetTwelveDataCache();
@@ -90,7 +90,7 @@ beforeEach(() => {
   clearProviderCache();
   getDb().prepare("DELETE FROM api_usage").run();
   getDb().prepare("DELETE FROM candle_cache").run();
-  creds.removeProviderConfig("twelvedata");
+  await creds.removeProviderConfig("twelvedata");
   vi.useRealTimers();
   stubFetch();
 });

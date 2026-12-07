@@ -50,6 +50,8 @@ export interface SeriesState {
 const MAX_CANDLES = 8000;
 /** Live ticks are applied at most this often: indicators are recomputed once per batch, not once per trade. */
 const TICK_BATCH_MS = 120;
+/** Minimum time between two REST resyncs after the live stream reopened. */
+const RESYNC_MIN_INTERVAL_MS = 10_000;
 /** While the BiQuote stream is connected, REST is only a reconciliation (gaps, drift) this often. */
 const BIQUOTE_RECONCILE_MS = 300_000;
 
@@ -250,6 +252,18 @@ export function useMarketSeries(
     };
   }, [instrumentId, mode, provider]);
 
+  /** Refetch the latest bars over REST (fills a gap after the live stream was down). Kept in a ref so the socket
+   *  effect does not reconnect when only this function's identity changes. */
+  const resyncRef = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    resyncRef.current = () => {
+      const forKey = keyRef.current;
+      fetchCandles({ instrumentId, timeframe, limit: 500, mode, provider })
+        .then((data) => applySeries(data, forKey, false))
+        .catch(() => undefined);
+    };
+  }, [instrumentId, timeframe, mode, provider, applySeries]);
+
   // Live WebSocket (Binance spot/futures only; public keyless streams). One connection per chart; closed on cleanup.
   useEffect(() => {
     if (!descriptor) return;
@@ -274,6 +288,20 @@ export function useMarketSeries(
       });
       setLastUpdate(Date.now());
     };
+    let lastStatus: StreamState["status"] | null = null;
+    let openedBefore = false;
+    // At most one REST resync per 10 s per chart, even if the socket keeps dropping right after it opens; a reopen
+    // inside that window is still covered by one trailing resync.
+    let lastResyncAt = 0;
+    let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+    const requestResync = () => {
+      if (resyncTimer) return;
+      resyncTimer = setTimeout(() => {
+        resyncTimer = null;
+        lastResyncAt = Date.now();
+        resyncRef.current();
+      }, Math.max(0, lastResyncAt + RESYNC_MIN_INTERVAL_MS - Date.now()));
+    };
     const streamClient = new BinanceStream(
       descriptor.url,
       (candle) => {
@@ -287,7 +315,15 @@ export function useMarketSeries(
         );
         lastMessageRef.current = Date.now();
       },
-      (state) => setStream(state),
+      (state) => {
+        setStream(state);
+        // Back to "open" after a drop: bars that closed while disconnected never come over the socket, so fetch them.
+        if (state.status === "open" && lastStatus !== "open") {
+          if (openedBefore) requestResync();
+          openedBefore = true;
+        }
+        lastStatus = state.status;
+      },
       descriptor.volumeField,
     );
     streamClient.connect();
@@ -309,13 +345,26 @@ export function useMarketSeries(
     const watchdog = setInterval(() => {
       const staleFor = Date.now() - lastMessageRef.current;
       if (staleFor > 45_000) {
-        setStream((prev) => (prev ? { ...prev, status: "reconnecting", lastError: "No data for 45s" } : prev));
+        // A silent socket is replaced (backoff + jitter); the resync above refills the chart once it is open again.
+        lastMessageRef.current = Date.now();
+        streamClient.restart("No data for 45s");
+        bookClient?.restart("No data for 45s");
       }
     }, 15_000);
+    const wake = () => {
+      if (document.visibilityState === "hidden") return;
+      streamClient.reconnectNow();
+      bookClient?.reconnectNow();
+    };
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", wake);
 
     return () => {
       clearInterval(watchdog);
+      window.removeEventListener("online", wake);
+      document.removeEventListener("visibilitychange", wake);
       if (flushTimer) clearTimeout(flushTimer);
+      if (resyncTimer) clearTimeout(resyncTimer);
       streamClient.close();
       bookClient?.close();
     };

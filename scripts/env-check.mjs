@@ -18,6 +18,7 @@ const { ENV_VARS, PROVIDER_ENV, parseEnvBoolean, encryptionKeyFormat } = await i
 const { PROVIDER_CATALOG } = await import("../src/lib/providers/catalog.ts");
 const { decryptSecret, deriveKey } = await import("../src/server/secrets.ts");
 const { MIGRATIONS } = await import("../src/server/migrations.ts");
+const { parsePasswordHash } = await import("../src/server/auth/password.ts");
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
 const paint = (code, s) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -134,6 +135,99 @@ if (appUrl) {
     line(FAIL, `APP_URL=${appUrl} is not a valid http(s) URL`);
   }
 } else line(OK, "APP_URL not set → http://127.0.0.1:3000 (used by npm run providers:check)");
+
+// ── Owner sign-in ─────────────────────────────────────────────────────────────
+head("Owner sign-in (.env.local: AUTH_USERNAME, AUTH_PASSWORD, AUTH_SESSION_SECRET)");
+{
+  // Values are never printed here — only whether each one is set and usable.
+  const user = val("AUTH_USERNAME");
+  const pass = val("AUTH_PASSWORD");
+  const hash = val("AUTH_PASSWORD_HASH");
+  const secret = val("AUTH_SESSION_SECRET");
+  if (!user && !pass && !hash && !secret) {
+    line(FAIL, "Sign-in is not configured: write AUTH_USERNAME and AUTH_PASSWORD in .env.local and restart (the app shows a setup notice until then)");
+  } else {
+    if (!user) line(FAIL, "AUTH_USERNAME is empty: write your username in .env.local");
+    else if (/[\s"'`\\#=$]/.test(user) || user.length > 100) line(WARN, `AUTH_USERNAME set (${where("AUTH_USERNAME")}) but contains spaces, quotes, #, = or $ — use letters, digits, . _ - only`);
+    else line(OK, `AUTH_USERNAME set (${where("AUTH_USERNAME")}); the value is not shown`);
+
+    if (pass && hash) {
+      line(FAIL, "AUTH_PASSWORD and AUTH_PASSWORD_HASH are both set: keep only one (normally AUTH_PASSWORD; delete the AUTH_PASSWORD_HASH line)");
+    } else if (pass) {
+      // The raw .env.local line, to catch what Next.js changes while loading it (verified with @next/env): an
+      // unquoted value ends at "#", and "$NAME" is replaced by another variable even inside quotes (only \$ is kept).
+      const rawLine = existsSync(".env.local")
+        ? readFileSync(".env.local", "utf8").split(/\r?\n/).filter((l) => /^\s*(?:export\s+)?AUTH_PASSWORD\s*=/.test(l)).at(-1)
+        : undefined;
+      const rawPass = rawLine ? rawLine.slice(rawLine.indexOf("=") + 1).trim() : "";
+      const WEAK = ["mystrongpassword", "password", "password123", "changeme", "admin", "12345678", "1234567890", "qwerty", "letmein"];
+      const fromFile = where("AUTH_PASSWORD") === ".env.local" && rawPass;
+      const hashCut = fromFile && !/^(["'`]).*\1$/.test(rawPass) && rawPass.includes("#");
+      const dollar = fromFile && /(^|[^\\])\$/.test(rawPass);
+      if (hashCut) {
+        line(FAIL, 'AUTH_PASSWORD in .env.local contains # without quotes: the app reads only the part before #. Put the password in double quotes: AUTH_PASSWORD="..."');
+      }
+      if (dollar) {
+        line(FAIL, "AUTH_PASSWORD in .env.local contains $: the app replaces $NAME with another variable (even inside quotes), so your password would not match. Write \\$ instead of $");
+      }
+      if (hashCut || dollar) {
+        /* reported above */
+      } else if (pass.length < 10) line(FAIL, "AUTH_PASSWORD is shorter than 10 characters: sign-in stays disabled until it is longer");
+      else if (pass.length > 1024) line(FAIL, "AUTH_PASSWORD is longer than 1024 characters");
+      else if (WEAK.includes(pass.toLowerCase()) || PLACEHOLDER.test(pass)) line(WARN, `AUTH_PASSWORD set (${where("AUTH_PASSWORD")}) but it is an example / common password: choose your own`);
+      else if (user && pass.toLowerCase() === user.toLowerCase()) line(WARN, "AUTH_PASSWORD is the same as AUTH_USERNAME: choose a different password");
+      else line(OK, `AUTH_PASSWORD set (${where("AUTH_PASSWORD")}); server-side only, the value is not shown`);
+    } else if (hash) {
+      if (!parsePasswordHash(hash)) line(FAIL, "AUTH_PASSWORD_HASH is not a valid scrypt hash: put your password in AUTH_PASSWORD instead (and delete AUTH_PASSWORD_HASH)");
+      else line(OK, `AUTH_PASSWORD_HASH is a valid scrypt hash (${where("AUTH_PASSWORD_HASH")}, from npm run auth:setup); the hash is not shown`);
+    } else line(FAIL, "AUTH_PASSWORD is empty: write your password in .env.local (10+ characters)");
+
+    if (!secret) line(WARN, "AUTH_SESSION_SECRET is empty: `npm run dev` / `npm start` generate it automatically in .env.local (on Vercel set it yourself — copy it from .env.local)");
+    else if (secret.length < 32) line(FAIL, "AUTH_SESSION_SECRET is shorter than 32 characters: delete its value (leave `AUTH_SESSION_SECRET=`) and `npm run dev` generates a long one");
+    else line(OK, `AUTH_SESSION_SECRET set (${secret.length} characters, ${where("AUTH_SESSION_SECRET")}); the value is not shown`);
+  }
+  for (const [name, def, min, max] of [
+    ["AUTH_REMEMBER_DAYS", 30, 1, 365],
+    ["AUTH_LOGIN_MAX_ATTEMPTS", 5, 1, 100],
+    ["AUTH_LOGIN_LOCKOUT_MINUTES", 15, 1, 1440],
+  ]) {
+    const v = val(name);
+    if (!v) line(OK, `${name} not set → ${def}`);
+    else if (!/^\d+$/.test(v) || Number(v) < min || Number(v) > max) line(FAIL, `${name}=${v} is invalid → a whole number ${min}–${max}`);
+    else line(OK, `${name}=${v}`);
+  }
+  line(OK, `AUTH_SESSION_VERSION=${val("AUTH_SESSION_VERSION") || "1 (default)"}: change it to sign every device out`);
+}
+
+// ── Database mode / deployment ────────────────────────────────────────────────
+head("Database mode and deployment");
+{
+  const modeVar = val("DATABASE_MODE").toLowerCase();
+  const tursoUrl = val("TURSO_DATABASE_URL");
+  const tursoToken = val("TURSO_AUTH_TOKEN");
+  if (modeVar && modeVar !== "sqlite" && modeVar !== "turso") line(FAIL, `DATABASE_MODE=${modeVar} is invalid → sqlite or turso`);
+  const effective = modeVar || (tursoUrl ? "turso" : "sqlite");
+  if (effective === "turso") {
+    const host = tursoUrl.replace(/^\w+:\/\//, "").split(/[/?]/)[0];
+    if (!tursoUrl) line(FAIL, "DATABASE_MODE=turso but TURSO_DATABASE_URL is empty");
+    else if (!/^(libsql|https|wss?|file):/.test(tursoUrl)) line(FAIL, "TURSO_DATABASE_URL must start with libsql:// (copy it from the Turso dashboard)");
+    else line(OK, `Database: Turso / libSQL (${host}). Check its schema with npm run db:turso -- verify`);
+    if (tursoUrl.startsWith("libsql:") && !tursoToken) line(FAIL, "TURSO_AUTH_TOKEN is empty (create one in the Turso dashboard)");
+    if (local.TURSO_DATABASE_URL) {
+      line(
+        WARN,
+        "TURSO_DATABASE_URL is in .env.local, so npm run dev uses the PRODUCTION database. Keep Turso credentials in .env.turso.local (read only by npm run db:turso) unless that is what you want.",
+      );
+    }
+  } else line(OK, "Database: local SQLite file. On Vercel this is refused on purpose: set TURSO_DATABASE_URL + TURSO_AUTH_TOKEN there.");
+  const cron = val("CRON_SECRET");
+  if (!cron) line(NOTE, "CRON_SECRET not set: /api/cron/alerts is disabled (only needed on Vercel for browser-closed alerts)");
+  else if (cron.length < 16) line(FAIL, "CRON_SECRET must be at least 16 characters");
+  else line(OK, "CRON_SECRET set (value not shown)");
+  for (const name of Object.keys(process.env).filter((k) => k.startsWith("NEXT_PUBLIC_"))) {
+    if (/KEY|SECRET|TOKEN|PASSWORD|HASH/i.test(name)) line(FAIL, `${name} would be sent to every browser: secrets must never use the NEXT_PUBLIC_ prefix`);
+  }
+}
 
 if ("NODE_ENV" in local) line(WARN, "NODE_ENV is set in .env.local — remove it: `npm run dev` sets development and `npm start` sets production automatically");
 if (val("PORT")) line(WARN, "PORT is not used: npm run dev / npm start always use port 3000 (see ENVIRONMENT_SETUP.md to change it)");

@@ -1,6 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 import { spawn, spawnSync, execSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { E2E_OWNER } from "./support/testAuth";
 
 /**
  * .env.local precedence, end to end. Starts a SEPARATE production server (the build made by the main webServer)
@@ -59,7 +60,7 @@ test.describe(".env.local configuration", () => {
     server.stderr?.on("data", (d) => (log += String(d)));
     for (let i = 0; i < 120; i++) {
       try {
-        if ((await fetch(`${URL}/api/v1/state`)).ok) return;
+        if ((await fetch(`${URL}/api/health`)).ok) return;
       } catch {
         /* not up yet */
       }
@@ -149,10 +150,12 @@ test.describe(".env.local configuration", () => {
     const run = spawnSync(
       process.execPath,
       ["--disable-warning=ExperimentalWarning", "scripts/providers-check.mjs", `--url=${URL}`, "--only=binance,twelvedata,oanda,alphavantage,kraken"],
-      { encoding: "utf8", env: { ...process.env, NO_COLOR: "1" }, timeout: 120_000 },
+      // The app's API needs the owner's sign-in: the test-only owner, passed the non-interactive way.
+      { encoding: "utf8", env: { ...process.env, NO_COLOR: "1", DEVX_USERNAME: E2E_OWNER.username, DEVX_PASSWORD: E2E_OWNER.password }, timeout: 120_000 },
     );
     const out = run.stdout + run.stderr;
     for (const s of SECRETS) expect(out).not.toContain(s);
+    expect(out).not.toContain(E2E_OWNER.password);
     expect(out).toMatch(/Binance Spot\s+CONNECTED/);
     expect(out).toMatch(/Twelve Data \(Basic\)\s+AUTHENTICATION FAILED/);
     expect(out).toMatch(/OANDA v20 \(Practice\)\s+AUTHENTICATION FAILED/);

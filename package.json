@@ -19,12 +19,15 @@
     "test:e2e": "playwright test",
     "db:migrate": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/db-migrate.mjs",
     "db:backup": "node scripts/db-backup.mjs",
+    "db:turso": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/db-turso.mjs",
+    "auth:setup": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/auth-setup.mjs",
     "vapid": "node scripts/generate-vapid.mjs",
     "env:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/env-check.mjs",
     "providers:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/providers-check.mjs",
     "verify": "tsc --noEmit && vitest run"
   },
   "dependencies": {
+    "@libsql/client": "^0.18.0",
     "@microsoft/signalr": "11.0.0",
     "next": "16.4.6",
     "react": "19.2.0",

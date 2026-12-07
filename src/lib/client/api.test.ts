@@ -94,6 +94,27 @@ describe("server errors vs an unreachable server", () => {
     expect(check.error).toBe("DEVXTRADES server error (HTTP 500 from /api/v1/market/status). See the server log.");
   });
 
+  it("signed out / not configured is not a server error; the sign-in page probes the public health check", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "Sign in to DEVXTRADES first." } }), { status: 401 })),
+    );
+    await expect(checkServer()).resolves.toEqual({ reachable: true, error: null });
+
+    const seen: string[] = [];
+    vi.stubGlobal("window", { location: { pathname: "/login" } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        seen.push(String(url));
+        return new Response("<html>oops</html>", { status: 500 });
+      }),
+    );
+    const check = await checkServer();
+    expect(seen).toEqual(["/api/health"]);
+    expect(check).toEqual({ reachable: true, error: "DEVXTRADES server error (HTTP 500 from /api/health). See the server log." });
+  });
+
   it("a failed connection is ServerUnreachableError and only that makes checkServer report 'not reachable'", async () => {
     vi.stubGlobal(
       "fetch",

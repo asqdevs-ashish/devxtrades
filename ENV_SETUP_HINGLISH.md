@@ -125,6 +125,11 @@ App chalte hue **doosra terminal** kholo (Terminal → New Terminal):
 npm run providers:check
 ```
 
+Ye pehle tumhara **password** poochega (hidden — type karte waqt kuch nahi dikhega; username Enter dabane par
+`AUTH_USERNAME` wala). Ye ek temporary sign-in karta hai aur test ke baad khud sign out kar deta hai. Owner abhi set
+nahi hai? Pehle `.env.local` mein `AUTH_USERNAME` + `AUTH_PASSWORD` likho aur restart karo
+([`AUTH_SETUP_HINGLISH.md`](./AUTH_SETUP_HINGLISH.md)).
+
 Har provider ke saamne status aayega:
 
 | Status | Matlab |

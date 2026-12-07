@@ -58,6 +58,22 @@ export function StatusPage() {
         <Card label="Forex session" value={status?.forexOpen ? "OPEN" : "CLOSED"} />
         <Card label="Active sessions" value={status?.sessions.join(", ") || "none"} />
       </div>
+      <div className="grid gap-2 sm:grid-cols-2" data-testid="status-database">
+        <Card
+          label="Database"
+          value={
+            status?.database
+              ? status.database.mode === "invalid"
+                ? "NOT CONFIGURED"
+                : `${status.database.mode === "turso" ? "TURSO" : "SQLITE"} · ${status.database.location}`
+              : "—"
+          }
+        />
+        <Card
+          label="Deployment"
+          value={status?.deployment ? `${status.deployment.vercel ? "VERCEL" : "LOCAL"} · ${status.deployment.environment.toUpperCase()}` : "—"}
+        />
+      </div>
 
       {error ? <p className="text-[11px] text-[var(--down)]">{error}</p> : null}
 
@@ -169,7 +185,10 @@ export function StatusPage() {
             <li>Coinbase and Kraken data is REST-polled (no browser stream implemented for them).</li>
             <li>Binance spot/futures use browser WebSockets with automatic reconnect and 21h rotation.</li>
             <li>Forex/commodity real-time requires OANDA or Twelve Data credentials.</li>
-            <li>Alerts are evaluated server-side every 30s while the DEVXTRADES process runs; Web Push needs `npm run vapid`.</li>
+            <li>
+              Alerts: on your PC the server checks them every 30 s while DEVXTRADES runs. On Vercel the open browser checks them,
+              and /api/cron/alerts when a scheduler calls it. Web Push needs `npm run vapid`.
+            </li>
           </ul>
         </div>
         <div className="rounded-md border border-[var(--border)] p-3 text-[11px] leading-relaxed">
@@ -194,7 +213,7 @@ function Card({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-md border border-[var(--border)] bg-[var(--panel-2)] px-3 py-2">
       <div className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">{label}</div>
-      <div className="num text-[12px]">{value}</div>
+      <div className="num text-[12px] [overflow-wrap:anywhere]">{value}</div>
     </div>
   );
 }

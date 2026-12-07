@@ -59,9 +59,9 @@ describe("AES-256-GCM secrets", () => {
 });
 
 describe("provider credential store (SQLite)", () => {
-  beforeEach(() => {
-    creds.removeProviderConfig("twelvedata");
-    creds.removeProviderConfig("oanda");
+  beforeEach(async () => {
+    await creds.removeProviderConfig("twelvedata");
+    await creds.removeProviderConfig("oanda");
   });
 
   it("keyless providers are ready by default; key providers report what is missing", () => {
@@ -74,8 +74,8 @@ describe("provider credential store (SQLite)", () => {
     ]);
   });
 
-  it("stores only ciphertext and returns only masked hints", () => {
-    creds.saveProviderConfig("twelvedata", { credentials: { apiKey: "td-secret-key-9876" } });
+  it("stores only ciphertext and returns only masked hints", async () => {
+    await creds.saveProviderConfig("twelvedata", { credentials: { apiKey: "td-secret-key-9876" } });
     const row = getDb().prepare("SELECT ciphertext, hint FROM provider_credentials WHERE provider = 'twelvedata'").get() as {
       ciphertext: string;
       hint: string;
@@ -89,16 +89,16 @@ describe("provider credential store (SQLite)", () => {
     expect(pub).toContain("••••9876");
   });
 
-  it("keeps a stored key when saving with an empty field, and validates environments", () => {
-    creds.saveProviderConfig("oanda", { credentials: { apiKey: "tok-1111", accountId: "101-001-1-001" }, environment: "practice" });
-    creds.saveProviderConfig("oanda", { credentials: { apiKey: "" }, environment: "live" });
+  it("keeps a stored key when saving with an empty field, and validates environments", async () => {
+    await creds.saveProviderConfig("oanda", { credentials: { apiKey: "tok-1111", accountId: "101-001-1-001" }, environment: "practice" });
+    await creds.saveProviderConfig("oanda", { credentials: { apiKey: "" }, environment: "live" });
     expect(creds.credential("oanda", "apiKey")).toBe("tok-1111");
     expect(creds.getProviderConfig("oanda").environment).toBe("live");
-    expect(() => creds.saveProviderConfig("oanda", { environment: "moon" })).toThrow();
+    await expect(creds.saveProviderConfig("oanda", { environment: "moon" })).rejects.toThrow();
   });
 
-  it("survives a restart (new DB handle, same file)", () => {
-    creds.saveProviderConfig("twelvedata", { credentials: { apiKey: "persist-me-0001" } });
+  it("survives a restart (new DB handle, same file)", async () => {
+    await creds.saveProviderConfig("twelvedata", { credentials: { apiKey: "persist-me-0001" } });
     closeDb();
     creds.invalidateProviderConfig();
     expect(creds.credential("twelvedata", "apiKey")).toBe("persist-me-0001");
@@ -114,10 +114,10 @@ describe("provider credential store (SQLite)", () => {
     expect(count.n).toBe(0);
   });
 
-  it("disabling a keyless provider makes it not ready", () => {
-    creds.saveProviderConfig("kraken", { enabled: false });
+  it("disabling a keyless provider makes it not ready", async () => {
+    await creds.saveProviderConfig("kraken", { enabled: false });
     expect(creds.isProviderReady("kraken")).toBe(false);
-    creds.removeProviderConfig("kraken");
+    await creds.removeProviderConfig("kraken");
     expect(creds.isProviderReady("kraken")).toBe(true);
   });
 });
@@ -139,21 +139,21 @@ describe("free-tier request budgets", () => {
 });
 
 describe("workspace state + backup", () => {
-  it("writes only changed slices and ignores unknown keys", () => {
-    const first = appState.writeState({ watchlists: [{ id: "w", name: "FX", instruments: ["forex:EUR_USD"] }], bogus: 1 }, 2);
+  it("writes only changed slices and ignores unknown keys", async () => {
+    const first = await appState.writeState({ watchlists: [{ id: "w", name: "FX", instruments: ["forex:EUR_USD"] }], bogus: 1 }, 2);
     expect(first.written).toBe(1);
-    const again = appState.writeState({ watchlists: [{ id: "w", name: "FX", instruments: ["forex:EUR_USD"] }] }, 2);
+    const again = await appState.writeState({ watchlists: [{ id: "w", name: "FX", instruments: ["forex:EUR_USD"] }] }, 2);
     expect(again.written).toBe(0);
-    const state = appState.readState();
+    const state = await appState.readState();
     expect(state.version).toBe(2);
     expect(state.state.bogus).toBeUndefined();
     expect((state.state.watchlists as Array<{ name: string }>)[0].name).toBe("FX");
   });
 
-  it("syncs alert definitions into the worker table", () => {
-    appState.writeState({ alerts: [{ id: "a1", instrumentId: "crypto:binance:BTCUSDT", timeframe: "1h", enabled: true }] }, 2);
+  it("syncs alert definitions into the worker table", async () => {
+    await appState.writeState({ alerts: [{ id: "a1", instrumentId: "crypto:binance:BTCUSDT", timeframe: "1h", enabled: true }] }, 2);
     expect((getDb().prepare("SELECT COUNT(*) AS n FROM alerts").get() as { n: number }).n).toBe(1);
-    appState.writeState({ alerts: [] }, 2);
+    await appState.writeState({ alerts: [] }, 2);
     expect((getDb().prepare("SELECT COUNT(*) AS n FROM alerts").get() as { n: number }).n).toBe(0);
   });
 
@@ -162,19 +162,19 @@ describe("workspace state + backup", () => {
   });
 
   it("backup → change → restore brings the old workspace back", async () => {
-    appState.writeState({ journal: [{ id: "j1" }] }, 2);
+    await appState.writeState({ journal: [{ id: "j1" }] }, 2);
     const b = await backup.createBackup("test");
-    appState.writeState({ journal: [{ id: "j2" }] }, 2);
+    await appState.writeState({ journal: [{ id: "j2" }] }, 2);
     await backup.restoreBackup(b.file);
-    expect((appState.readSlice<Array<{ id: string }>>("journal") ?? [])[0].id).toBe("j1");
+    expect(((await appState.readSlice<Array<{ id: string }>>("journal")) ?? [])[0].id).toBe("j1");
   });
 
-  it("export excludes credentials; import rejects foreign files", () => {
-    creds.saveProviderConfig("twelvedata", { credentials: { apiKey: "never-exported-42" } });
-    const exported = JSON.stringify(backup.exportPersonalData());
+  it("export excludes credentials; import rejects foreign files", async () => {
+    await creds.saveProviderConfig("twelvedata", { credentials: { apiKey: "never-exported-42" } });
+    const exported = JSON.stringify(await backup.exportPersonalData());
     expect(exported).not.toContain("never-exported-42");
     expect(exported).not.toContain("v1:");
-    expect(() => backup.importPersonalData({ app: "Other" })).toThrow();
+    await expect(backup.importPersonalData({ app: "Other" })).rejects.toThrow();
   });
 });
 
@@ -192,8 +192,8 @@ describe(".env.local precedence over encrypted Settings", () => {
     Object.assign(process.env, vars);
     creds.invalidateProviderConfig();
   };
-  beforeEach(() => {
-    for (const p of ["twelvedata", "oanda", "kraken"] as const) creds.removeProviderConfig(p);
+  beforeEach(async () => {
+    for (const p of ["twelvedata", "oanda", "kraken"] as const) await creds.removeProviderConfig(p);
   });
   afterEach(() => {
     for (const n of ENV_NAMES) delete process.env[n];
@@ -201,8 +201,8 @@ describe(".env.local precedence over encrypted Settings", () => {
     vi.unstubAllGlobals();
   });
 
-  it("an .env.local key wins over the Settings copy, which stays as the fallback", () => {
-    creds.saveProviderConfig("twelvedata", { credentials: { apiKey: "settings-key-1111" } });
+  it("an .env.local key wins over the Settings copy, which stays as the fallback", async () => {
+    await creds.saveProviderConfig("twelvedata", { credentials: { apiKey: "settings-key-1111" } });
     setEnv({ TWELVEDATA_API_KEY: "env-key-2222" });
     const cfg = creds.getProviderConfig("twelvedata");
     expect(creds.credential("twelvedata", "apiKey")).toBe("env-key-2222");
@@ -225,8 +225,8 @@ describe(".env.local precedence over encrypted Settings", () => {
     expect(creds.getProviderConfig("twelvedata").source).toBe("settings");
   });
 
-  it("resolves per field: token from .env.local, account ID from Settings", () => {
-    creds.saveProviderConfig("oanda", { credentials: { accountId: "101-001-7-001" } });
+  it("resolves per field: token from .env.local, account ID from Settings", async () => {
+    await creds.saveProviderConfig("oanda", { credentials: { accountId: "101-001-7-001" } });
     setEnv({ OANDA_API_KEY: "env-oanda-token" });
     const cfg = creds.getProviderConfig("oanda");
     expect(cfg.fieldSources).toEqual({ apiKey: "env", accountId: "settings" });
@@ -240,14 +240,14 @@ describe(".env.local precedence over encrypted Settings", () => {
     ]);
   });
 
-  it("explicit enable flags beat the Settings toggle; invalid flags are reported and ignored", () => {
-    creds.saveProviderConfig("kraken", { enabled: true });
+  it("explicit enable flags beat the Settings toggle; invalid flags are reported and ignored", async () => {
+    await creds.saveProviderConfig("kraken", { enabled: true });
     setEnv({ KRAKEN_ENABLED: "false" });
     expect(creds.isProviderReady("kraken")).toBe(false);
     expect(creds.getProviderConfig("kraken").enabledSource).toBe("env");
     expect(creds.missingCredentials("kraken")).toEqual(["Kraken is disabled by KRAKEN_ENABLED=false in .env.local"]);
 
-    creds.saveProviderConfig("kraken", { enabled: false });
+    await creds.saveProviderConfig("kraken", { enabled: false });
     setEnv({ KRAKEN_ENABLED: "TRUE" });
     expect(creds.isProviderReady("kraken")).toBe(true);
 
@@ -258,8 +258,8 @@ describe(".env.local precedence over encrypted Settings", () => {
     expect(cfg.envIssues).toEqual(["KRAKEN_ENABLED must be true or false (ignored)"]);
   });
 
-  it("OANDA_ENV beats the Settings selector; an invalid value is reported and ignored", () => {
-    creds.saveProviderConfig("oanda", { environment: "practice" });
+  it("OANDA_ENV beats the Settings selector; an invalid value is reported and ignored", async () => {
+    await creds.saveProviderConfig("oanda", { environment: "practice" });
     setEnv({ OANDA_ENV: "live" });
     expect(creds.getProviderConfig("oanda").environment).toBe("live");
     expect(creds.getProviderConfig("oanda").environmentSource).toBe("env");
@@ -398,8 +398,8 @@ describe(".env.local precedence over encrypted Settings", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("encryption-key health detects a changed key without exposing it", () => {
-    creds.saveProviderConfig("twelvedata", { credentials: { apiKey: "settings-key-1111" } });
+  it("encryption-key health detects a changed key without exposing it", async () => {
+    await creds.saveProviderConfig("twelvedata", { credentials: { apiKey: "settings-key-1111" } });
     const original = process.env.APP_ENCRYPTION_KEY!;
     const ok = creds.encryptionKeyHealth();
     expect(ok).toMatchObject({ present: true, format: "base64-32", decryptsStored: true });

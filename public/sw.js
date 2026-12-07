@@ -1,9 +1,10 @@
-/* DEVXTRADES service worker — offline app shell, never stale prices. */
-const VERSION = "dx-v2";
+/* DEVXTRADES service worker — offline app shell, never stale prices, never cached private pages after sign-out. */
+const VERSION = "dx-v3";
 const SHELL_CACHE = `${VERSION}-shell`;
 const STATIC_CACHE = `${VERSION}-static`;
 
-const SHELL = ["/", "/offline", "/manifest.webmanifest", "/icon.svg", "/icons/icon-192.png", "/icons/icon-512.png"];
+// "/" is not precached: it is a private page (signed-in only) and would be a redirect to /login here.
+const SHELL = ["/offline", "/manifest.webmanifest", "/icon.svg", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -58,13 +59,17 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined);
+          // Only real pages are kept for offline use: never the sign-in page, a redirect to it, or an error page.
+          // Signing out deletes every cache (src/lib/client/signOut.ts), so nothing private survives it.
+          if (response.ok && !response.redirected && response.type === "basic" && url.pathname !== "/login") {
+            const copy = response.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined);
+          }
           return response;
         })
         .catch(async () => {
           const cached = await caches.match(request);
-          return cached || (await caches.match("/offline")) || (await caches.match("/"));
+          return cached || (await caches.match("/offline")) || Response.error();
         }),
     );
     return;

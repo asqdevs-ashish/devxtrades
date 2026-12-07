@@ -1,22 +1,32 @@
+import { requireApiSession } from "@/server/auth/guard";
 import type { NextRequest } from "next/server";
 import { fail, ok } from "@/lib/api/respond";
-import { readJson, rejectCrossSite } from "@/lib/api/guard";
+import { readJson } from "@/lib/api/guard";
 import { readState, writeState } from "@/server/appState";
+import { isDatabaseError } from "@/server/db";
 
 export const dynamic = "force-dynamic";
 
-/** Workspace state stored in SQLite (data/devxtrades.db). */
-export async function GET() {
+/** Workspace state stored in the database (SQLite locally, Turso on Vercel). */
+export async function GET(req: NextRequest) {
+  const auth = await requireApiSession(req);
+  if (auth instanceof Response) return auth;
   try {
-    return ok(readState());
+    return ok(await readState());
   } catch (err) {
-    return fail(500, "DB_ERROR", err instanceof Error ? err.message : "Database error");
+    return dbFailure(err);
   }
 }
 
+function dbFailure(err: unknown) {
+  if (isDatabaseError(err)) return fail(503, err.code, err.message);
+  return fail(500, "DB_ERROR", err instanceof Error ? err.message : "Database error");
+}
+
 export async function PUT(req: NextRequest) {
-  const blocked = rejectCrossSite(req);
-  if (blocked) return blocked;
+  const auth = await requireApiSession(req);
+  if (auth instanceof Response) return auth;
+
   let body: { state?: Record<string, unknown>; version?: number };
   try {
     body = await readJson(req);
@@ -25,9 +35,10 @@ export async function PUT(req: NextRequest) {
   }
   if (!body.state || typeof body.state !== "object") return fail(400, "BAD_STATE", "`state` object required");
   try {
-    const res = writeState(body.state, Number(body.version) || 1);
+    const res = await writeState(body.state, Number(body.version) || 1);
     return ok({ saved: true, ...res, at: Date.now() });
   } catch (err) {
-    return fail(500, "DB_ERROR", err instanceof Error ? err.message : "Database error");
+    // Turso unreachable / outdated schema: 503 with the reason. Never "saved" when it was not.
+    return dbFailure(err);
   }
 }

@@ -1,9 +1,14 @@
+import { requireApiSession } from "@/server/auth/guard";
 import { defaultDataMode, fetchQuoteFor, type DataMode } from "@/lib/providers";
 import { cached } from "@/lib/providers/cache";
 import { fail, internalError, ok } from "@/lib/api/respond";
 import type { NextRequest } from "next/server";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(req: NextRequest) {
+  const auth = await requireApiSession(req);
+  if (auth instanceof Response) return auth;
   const { searchParams } = new URL(req.url);
   const instruments = (searchParams.get("instruments") ?? searchParams.get("instrument") ?? "")
     .split(",")

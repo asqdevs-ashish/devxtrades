@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./fixtures";
+import { signedInContext } from "./fixtures";
 import { execSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { openWorkspace, serverState, waitForSync } from "./helpers";
@@ -105,7 +106,7 @@ async function fourCharts(page: Page, emas: Array<{ length: number }> = []) {
   await eng(page, 3);
 }
 
-/** Single BTCUSDT 15m chart with the default EMAs, no drawings, dark theme. */
+/** Single BTCUSDT 15m chart with the default EMAs, no drawings, dark theme and the default zoom. */
 async function singleChart(page: Page) {
   await openWorkspace(page);
   await page.evaluate(() => {
@@ -124,6 +125,19 @@ async function singleChart(page: Page) {
   });
   await expect.poll(async () => (await eng(page)).bars, { timeout: 45_000 }).toBeGreaterThan(50);
   await page.keyboard.press("Escape");
+  // This chart's saved view is shared with earlier specs (chart-interactions ends one test on "Fit all data", ≈2 px per
+  // bar). Restored as is, the right margin is 30 bars instead of the normal few, and the first pan loads 1000 older
+  // bars in the background. Start from the default zoom through the real menu so every measurement is this test's own.
+  const s = await eng(page);
+  const menu = await openMenu(page, s.plot.width * 0.6, s.panes[0].top + 40);
+  await menu.getByTestId("ctx-reset").click();
+  await expect
+    .poll(async () => {
+      const a = await eng(page);
+      return a.autoFollow && a.visible.to === a.bars - 1 && a.visible.to - a.visible.from < 200;
+    })
+    .toBe(true);
+  await expect(page.getByText("Loading older bars…")).toHaveCount(0, { timeout: 30_000 });
 }
 
 /** A second DEVXTRADES process on the same SQLite file: a cold start that can only know what was saved to disk. */
@@ -137,7 +151,7 @@ async function startFreshServer(port: number): Promise<{ child: ChildProcess; ur
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 120; i++) {
     try {
-      const res = await fetch(`${url}/api/v1/state`);
+      const res = await fetch(`${url}/api/health`);
       if (res.ok) return { child, url };
     } catch {
       /* not up yet */
@@ -303,7 +317,10 @@ test.describe("global EMA settings", () => {
     await page.screenshot({ path: `${SHOTS}/04-ema-after-application-refresh.png` });
 
     // A fresh browser profile (no localStorage): the profile comes from SQLite.
-    const fresh = await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: testInfo.project.use.baseURL });
+    const fresh = await signedInContext(
+      await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: testInfo.project.use.baseURL }),
+      new URL(testInfo.project.use.baseURL!).origin,
+    );
     const freshPage = await fresh.newPage();
     await openWorkspace(freshPage);
     await expect.poll(async () => settingsOf(await emaLines(freshPage, 0)), { timeout: 30_000 }).toEqual(expected);
@@ -312,7 +329,7 @@ test.describe("global EMA settings", () => {
     // Restart: a newly started DEVXTRADES process on the same database file.
     const server = await startFreshServer(3212);
     try {
-      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: server.url });
+      const ctx = await signedInContext(await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: server.url }), server.url);
       const restarted = await ctx.newPage();
       await openWorkspace(restarted);
       for (const slot of [0, 1]) await expect.poll(async () => settingsOf(await emaLines(restarted, slot)), { timeout: 45_000 }).toEqual(expected);

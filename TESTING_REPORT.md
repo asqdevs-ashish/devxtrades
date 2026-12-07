@@ -1,6 +1,6 @@
 # Testing report
 
-Run on **2026-12-07** (BiQuote provider, §3.9; provider plan crash fix, §3.8; earlier: Twelve Data credit optimisation, §3.7), **2026-12-06** (environment & API configuration; earlier the same day: global EMA + refresh-to-live; 2026-12-04 final polish), Windows 11, Node 24.22.0, npm 11.19.1, from `E:\trade-a2`. All numbers below are from the
+Run on **2026-12-07 → 08** (owner sign-in, 12 themes, responsive QA, Vercel compatibility, §3.10; BiQuote provider, §3.9; provider plan crash fix, §3.8; earlier: Twelve Data credit optimisation, §3.7), **2026-12-06** (environment & API configuration; earlier the same day: global EMA + refresh-to-live; 2026-12-04 final polish), Windows 11, Node 24.22.0, npm 11.19.1, from `E:\trade-a2`. All numbers below are from the
 final run of this session; nothing was suppressed or skipped to get a green result (skips are per-device guards,
 listed below).
 
@@ -10,9 +10,9 @@ listed below).
 |---|---|---|
 | TypeScript (strict) | `npm run typecheck` | ✅ 0 errors |
 | ESLint | `npm run lint` | ✅ 0 errors, 0 warnings |
-| Unit tests | `npm test` | ✅ **18 files, 211/211 passed** (2026-12-07 BiQuote: 34 new — §3.9; plan crash fix: 32 new — §3.8; Twelve Data credits: 18 new — Twelve Data gateway, budget, plan, client request sharing; 2026-12-06: 16 for `.env.local` precedence, auth-failure classification, Alpha Vantage error bodies, key scrubbing, key health, env spec) |
+| Unit tests | `npm test` | ✅ **22 files, 255/255 passed** (2026-12-08 direct `AUTH_PASSWORD`: auth now 27 — §3.11; before that 251. 2026-12-07 sign-in / themes / Vercel round: auth 23, database modes 5, Binance stream 6, server probe 1, theme presets 5 — §3.10; earlier: 18 files, 211 passed. BiQuote: 34 new — §3.9; plan crash fix: 32 new — §3.8; Twelve Data credits: 18 new — Twelve Data gateway, budget, plan, client request sharing; 2026-12-06: 16 for `.env.local` precedence, auth-failure classification, Alpha Vantage error bodies, key scrubbing, key health, env spec) |
 | Production build | `npm run build` | ✅ compiled, **0 warnings** (re-run 2026-12-07 after BiQuote) (an Edge-trace warning introduced mid-way by the new startup check was fixed by moving Node-only startup into `src/server/startup.ts`) |
-| E2E (production build, isolated `data/e2e/e2e-test.db`) | `npm run test:e2e` | ✅ **71 passed, 0 failed, 67 skipped** in 7.5 min (2026-12-07, after BiQuote; desktop 1440×900 + Pixel 7): 64 earlier tests + 7 BiQuote tests (§3.9). Two earlier full runs that day each had 1 failure. (1) `workspace.spec.ts` "drawings persist": the rectangle click did not register (4 drawings expected, 3 saved). It passed alone (7/7) and in both later full runs, and BiQuote is not involved. (2) The first version of the BiQuote reconnect assertion, fixed as described in §3.9; the spec then passed 21/21 over `--repeat-each=3`. Previous: 64 passed after the plan crash fix: 57 earlier tests + 7 provider-error tests (§3.8); the 3 real-key tests are opt-in (skipped without `TD_REAL_DB`). Previous full run (credit optimisation): 57 passed in 7.7 min. The run before that had **2 failures**: Frankfurter (ECB) answered "fetch failed" for a minute (02:46 UTC; reachable again right after), and the USD/INR test then left its instrument in the shared workspace so a mobile chart test failed too. That test now restores the instrument in `finally`; re-run of both files: 20/20 |
+| E2E (production build, isolated `data/e2e/e2e-test.db`) | `npm run test:e2e` | ✅ **99 passed, 0 failed, 95 skipped** in 9.9 min (2026-12-08, after direct `AUTH_PASSWORD`: 2 new sign-in tests — §3.11; `.env.local` not written). Before that: **97 passed, 0 failed, 93 skipped** in 10.0 min (night of 2026-12-07/08, desktop 1440×900 + Pixel 7; skipped = desktop-only tests on the phone project, phone-only tests on desktop, and the opt-in real-key specs). New this round: sign-in 13, themes 3, responsive 10 (§3.10). `.env.local` timestamp identical before and after the run. Runs before it that night, all explained and fixed in §3.10: 90 passed / 2 failed (`providers:check` 401, server-error banner), 95 / 2 (shared "Fit all data" chart view, test isolation), 96 / 1 (USD/INR served by a real Twelve Data key from `.env.local`), 91 / 2 + 4 not run (`OANDA_ENABLED=false` from `.env.local`). Earlier: **71 passed, 0 failed, 67 skipped** in 7.5 min (2026-12-07, after BiQuote): 64 earlier tests + 7 BiQuote tests (§3.9). Two earlier full runs that day each had 1 failure. (1) `workspace.spec.ts` "drawings persist": the rectangle click did not register (4 drawings expected, 3 saved). It passed alone (7/7) and in both later full runs, and BiQuote is not involved. (2) The first version of the BiQuote reconnect assertion, fixed as described in §3.9; the spec then passed 21/21 over `--repeat-each=3`. Previous: 64 passed after the plan crash fix: 57 earlier tests + 7 provider-error tests (§3.8); the 3 real-key tests are opt-in (skipped without `TD_REAL_DB`). Previous full run (credit optimisation): 57 passed in 7.7 min. The run before that had **2 failures**: Frankfurter (ECB) answered "fetch failed" for a minute (02:46 UTC; reachable again right after), and the USD/INR test then left its instrument in the shared workspace so a mobile chart test failed too. That test now restores the instrument in `finally`; re-run of both files: 20/20 |
 | Twelve Data credits, Basic-plan simulator | `e2e/twelvedata-credits.spec.ts` (old vs new build) | ✅ duplicate burst 8 → **3** credits; 2-min session 8/min saturated + 104 refusals → **3–6/min, 0 refusals**; 429: 5 × 429 → **1**, then cooldown (§3.7) |
 | Twelve Data credits, **real key** | `e2e/twelvedata-real-key.spec.ts` (opt-in, isolated server, DB copy) | ✅ 36 duplicate requests → **3 credits**; 2.5-min session **15 credits** (≤ 6/min), **0 × 429**, gold 0 requests; 18 real credits in total |
 | Provider errors, real keys | `e2e/provider-errors-real.spec.ts` (opt-in, port 3226, DB copy deleted after) | ✅ Twelve Data Test: **connected, plan basic**; BTC/USDT Binance LIVE, EUR/USD Twelve Data LIVE, XAU/USD **Alpha Vantage** HISTORICAL (TD not used), XAU/USD 1h `UNSUPPORTED_TIMEFRAME` naming Alpha Vantage; **3** Twelve Data requests (api_usage, price, quote EUR/USD), **0** for gold (§3.8) |
@@ -306,6 +306,95 @@ Real BiQuote (manual, isolated production server on port 3227, OANDA/TD/AV off, 
 - Before the `withCredentials` fix the stream could not connect, and REST polling kept both charts updating meanwhile.
 - The connection test found USD/INR unreliable (it was then removed from BiQuote). All other symbols were carried.
 
+### 3.10 Owner sign-in, themes, responsive, Vercel compatibility (2026-12-07)
+
+Every existing E2E spec now runs **signed in** as a test-only owner (`e2e/support/testAuth.ts`: username `e2e-owner`,
+a password that exists only in the test code, hashed at startup; your `.env.local` AUTH_* / TURSO_* values are never
+used by tests). `e2e/fixtures.ts` signs each browser context and Node `fetch` in per origin and adds the CSRF header.
+
+New suites:
+
+| Suite | Tests | What it proves |
+|---|---|---|
+| `src/server/auth/auth.test.ts` | 23 | scrypt hash/verify (salt, no `$`, malformed hashes), signed tokens (secret / version / tamper), CSRF binding, safe redirects (`//`, `/\`, encoded, `javascript:`, `/login`, `/api/`), device labels, config validation without echoing values, DB sessions (remember 30 d vs 12 h, nothing secret stored, revoke / expiry / version / password change, device list, logout all), lockout (per address, expiry, global counter, no raw IP), cookie flags (`__Host-`, Secure, HttpOnly, SameSite=Lax, Path=/, no Domain, Max-Age), HTTPS detection behind a proxy, cron secret |
+| `src/server/dbMode.test.ts` | 5 | mode selection; `VERCEL=1` refuses SQLite (even explicit) and creates no file; libSQL store via `file:` URL: unmigrated schema refused, atomic batch, token scrubbed from errors |
+| `src/lib/client/binanceStream.test.ts` | 6 | backoff + jitter, ~30 s cap, a socket that opens and drops at once keeps backing off (reset only after data or 10 s open), no duplicate socket from a late close, reconnect-now, replaced socket ignored |
+| `src/lib/client/api.test.ts` (+1) | 1 | signed-out / not-configured is not a "server error"; the sign-in page probes `/api/health` |
+| `src/lib/config/envSpec.test.ts` (updated) | — | AUTH_* required, no secret in `NEXT_PUBLIC_*` |
+| `e2e/auth.spec.ts` | 13 | own server (port 3230, `data/e2e/auth.db`, 4 attempts / 1 min lockout): full private-API 401 list and public paths; login dark / light / phone screenshots; generic errors; cookie flags incl. `__Host-` via `x-forwarded-proto`; `next` redirect and open-redirect refusal; remembered browser after a **server restart** vs a second browser; non-remembered session; sign-out clears private caches (SW cache: only public files left); devices / revoke / sign out all; expiry via DB edit; CSRF missing / wrong → 403; `AUTH_SESSION_VERSION` change; lockout persists across a restart |
+| `e2e/themes.spec.ts` | 3 | all 24 theme × mode combinations on the workspace (CSS variables, header / panel / text colours, chart engine theme, canvas pixel, candle contrast, zoom + EMA + drawing unchanged, context menu / dropdown / modal contrast ≥ 7); persistence in the DB, first paint, fresh profile; Appearance hover preview / Cancel / Apply and the EMA palette button |
+| `e2e/responsive.spec.ts` | 10 | 1920×1080 … 360×800 + 844×390 landscape: sign-in in view, no horizontal scroll (sign-in, workspace, settings, markets, alerts, status), top bar fits, chart ≥ 35 % of the height, phone sheets, landscape bottom-panel overlay |
+
+Bugs found by these tests and fixed: see `PROJECT_STATUS.md` items 70–81 (CSS `hidden` overridden by component
+classes on phones, sign-in page loading the workspace store, service worker caching `/`, phone-landscape sign-in and
+chart height, Binance stream duplicate socket / stale socket / gap, …). The first full run after the sign-in work also
+caught two regressions of this round, both fixed and re-run: `npm run providers:check` got 401 from the protected API
+(it now signs in — hidden password prompt, or `DEVX_USERNAME` / `DEVX_PASSWORD` — and signs out at the end), and the
+"server running but status check failed" banner had silently moved to the shallow `/api/health` probe (signed-in pages
+use the real status check again).
+
+The final full run (2026-12-07, fresh production build) then had 2 failures, both in `e2e/ema-and-refresh.spec.ts`
+("Refresh chart returns to live candles … from history": right margin 29 bars, expected < 15; "market feed down":
+1500 bars after the failed refresh, expected the cached 500). Cause: test isolation, not the app. chart-interactions
+ends one test on **Fit all data** for BTCUSDT 15m (≈2.08 px per bar), and that saved view is shared through the E2E
+database. Restored as is, the normal right padding (60 px) is 29 bars, and the first pan loads 1000 older bars in
+the background. The earlier runs passed only because a later save happened to overwrite that view first. Reproduced
+deterministically with a temporary setup spec that saves the fitted view first: the old helper failed with exactly
+"Received: 29". `singleChart()` now starts from the default zoom through the real menu (**Reset chart view**) and
+waits until no older-bars request is running; no assertion was changed. With the same forced state: 4/4 passed.
+
+The same analysis found a real weakness in this round's Binance reconnect code. The backoff was reset as soon as a socket
+opened, so a server that accepts and immediately drops the connection (what the "feed down" test simulates) was
+retried about once a second, and each reopen triggered a REST resync. The backoff now starts over only after a
+message arrives or the socket stays open for 10 s, and the resync runs at most once per 10 s per chart (one trailing
+resync covers a reopen inside that window). Unit test added (above).
+
+A later full run had 1 failure: `workspace.spec.ts` "unsupported timeframes are disabled for end-of-day sources"
+(3/3 on repeat). USD/INR showed **LIVE** from Twelve Data instead of ECB **HISTORICAL**, because a real
+`TWELVEDATA_API_KEY` had meanwhile been added to the owner's `.env.local`, and the main E2E server loaded it. That
+was a test-isolation gap (the suite would also spend real Twelve Data credits), not an app bug: with a key the app
+rightly prefers the live source (the next run also showed `OANDA_ENABLED=false` from the same file turning "NOT
+CONFIGURED" into "DISABLED" in two tests). Fixed in `playwright.config.ts`. Test servers now take **nothing** from
+`.env.local`: every variable documented in `.env.example` starts empty ("not set" for the app; Next.js never overrides
+an existing variable). Specs that need a key or toggle pass their own fake values, a variable set in your own shell is
+kept, and the encryption key is test-only (unless the opt-in `TD_REAL_DB` specs run). The main web server
+no longer runs `scripts/setup-env.mjs`, so a test run never creates or edits `.env.local` (that script appends a new
+encryption key when the line is missing or empty).
+
+Vercel-like checks (manual, local):
+- `VERCEL=1` without Turso (port 3242): `/api/health` 200; sign-in → `503 DB_NOT_CONFIGURED` with the Vercel
+  instructions; the configured SQLite path was **not created**; the startup log names the problem.
+- Turso mode against a local libSQL file (`DATABASE_MODE=turso`, `TURSO_DATABASE_URL=file:…`, port 3241): sign-in 200,
+  Status `database.mode = turso`, 19 state slices loaded, PUT 200, candles OK, file backup 409, no SQLite file created,
+  journal row and session row present in the libSQL file, cron without secret 503.
+- `npm run db:turso` verify / migrate / push / export / import against a local libSQL file.
+- `npm run auth:setup` piped runs on a scratch env file: password / hash never printed, other lines byte-identical
+  (CRLF kept), secret kept on re-run, invalid username / short password change nothing.
+
+### 3.11 Direct `AUTH_PASSWORD` in `.env.local` (2026-12-08)
+
+Sign-in now reads `AUTH_USERNAME` + `AUTH_PASSWORD` + `AUTH_SESSION_SECRET` straight from `.env.local` / Vercel; no
+command is required (`npm run auth:setup` became an optional hash mode).
+
+- Unit (`src/server/auth/auth.test.ts`, 8 new / changed): constant-time password compare (wrong case, prefix, suffix,
+  empty, NFKC-equivalent forms match); password vs hash mode, both set refused, short password refused without
+  echoing it; `JSON.stringify` / `util.inspect` of the config contain neither password nor secret; a real
+  `@next/env` load of a temp `.env.local` (CRLF, a quoted `#` password) and a second load after editing it: the new
+  password verifies, the old one fails, the credential fingerprint changes; DB rows never contain the password.
+- E2E (`e2e/auth.spec.ts`, 2 new, desktop + phone): edit `AUTH_PASSWORD` + restart → the remembered device is signed
+  out, the old password gets 401, the new one signs in, the page HTML contains no password or secret; optional hash
+  mode signs in, and `AUTH_PASSWORD` + `AUTH_PASSWORD_HASH` together → `503 AUTH_NOT_CONFIGURED` + "not both" notice.
+  The existing sign-in tests (correct login, wrong username / password with one generic answer, remembered device across
+  a browser AND server restart, other browser must sign in, logout, revoke / sign out all, expiry, every private API
+  401, CSRF, lockout persisted across a restart) now run in password mode. Auth + env-config specs: **20 passed**.
+- `scripts/setup-env.mjs` on scratch env files: empty `AUTH_SESSION_SECRET` filled in place (CRLF kept, every other
+  line identical), a missing line appended only when `AUTH_USERNAME` / `AUTH_PASSWORD` exist, a set secret (even a
+  short one) never changed, second run no change. `APP_ENCRYPTION_KEY` untouched.
+- `npm run env:check` on scratch env files (missing, short, `#` unquoted, `$` unescaped, example password, both modes,
+  short secret) and on the real `.env.local`: no value printed in any case. Real file: username OK, password OK,
+  secret shorter than 32 → FAIL (the owner empties it and restarts).
+- `npm run auth:setup` with `AUTH_PASSWORD` set: exit 1, file unchanged.
+
 ## 4. Live provider verification (2026-12-01, this PC)
 
 | Provider | Result |
@@ -337,9 +426,18 @@ Re-check 2026-12-06 (invalid keys on purpose — see `FREE_API_RESEARCH.md` §1)
 - A real market close on the BiQuote stream (weekend / gold's daily break) was not watched live; it is covered by the
   mock (closed state) and unit tests.
 - Web Push delivery to a real notification centre (needs `npm run vapid` + permission prompt).
-- Physical phones/tablets (emulated only).
+- Physical phones/tablets (emulated only). Only the Chromium engine is automated: Edge (same engine), Safari / iOS
+  Home-Screen PWA and Firefox were not run.
 - Gold / forex intraday EMA **values** on real data (no free key / OANDA account here; settings sync is tested).
 - A real provider outage (simulated in E2E by closing the WebSocket and aborting the market API).
 - Refresh-to-live through the touch long-press menu (same code path; the long-press menu itself is tested).
 - Two-finger pinch (implemented; Playwright cannot synthesise a reliable two-finger gesture) and entering
   fullscreen (headless Chromium).
+- **A real Vercel deployment and a real Turso cloud database** (no accounts used; Turso mode tested against a local
+  libSQL file with the same client). Run `VERCEL_DEPLOYMENT_HINGLISH.md` §9 after deploying.
+- The **interactive hidden password prompts** of `npm run auth:setup` and `npm run providers:check`: only the
+  non-interactive paths (piped stdin / `DEVX_USERNAME` + `DEVX_PASSWORD`) were run; this session has no interactive
+  terminal. (`auth:setup` is optional now; normal sign-in needs no prompt.)
+- Your real `.env.local` sign-in end to end: not signed in with your real password (it is never read by the tests);
+  the same code path is tested with the test-only owner.
+- Binance reconnect gap refetch against a real network outage (unit-tested with a fake socket).

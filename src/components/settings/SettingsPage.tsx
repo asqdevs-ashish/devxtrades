@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { ProviderCatalogEntry, ProviderSection } from "@/lib/providers/catalog";
 import { Btn, Toggle } from "@/components/ui";
 import { Icon } from "@/components/icons";
@@ -11,6 +12,8 @@ import { useAppStore } from "@/store/useAppStore";
 import { flushStateSync, onSyncState, type SyncState } from "@/lib/client/serverStorage";
 import type { ProviderHealth, ProviderUsage } from "@/lib/client/api";
 import { LiveProviderUsage } from "@/components/ProviderUsage";
+import { AppearanceSettings } from "@/components/theme/ThemeCards";
+import { SecuritySettings } from "./SecuritySettings";
 
 interface ProviderState {
   id: string;
@@ -83,7 +86,16 @@ const UNAVAILABLE: Array<{ id: string; label: string; text: string }> = [
   },
 ];
 
-type Tab = "providers" | "chart" | "notifications" | "data";
+type Tab = "providers" | "appearance" | "chart" | "notifications" | "data" | "security";
+const TABS: Array<[Tab, string, string]> = [
+  ["providers", "Data providers", "layers"],
+  ["appearance", "Appearance", "palette"],
+  ["chart", "Chart & drawing", "sliders"],
+  ["notifications", "Notifications", "bell"],
+  ["data", "Data & backup", "download"],
+  ["security", "Security", "shield"],
+];
+const isTab = (v: string | null): v is Tab => TABS.some(([id]) => id === v);
 
 function ago(ts: number | null): string {
   if (!ts) return "never";
@@ -102,7 +114,13 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export function SettingsPage({ initialTab = "providers" }: { initialTab?: Tab }) {
-  const [tab, setTab] = useState<Tab>(initialTab);
+  // The open section lives in the URL (?tab=security), so the account menu and bookmarks can link to it.
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const requested = params.get("tab");
+  const tab: Tab = isTab(requested) ? requested : initialTab;
+  const setTab = (next: Tab) => router.replace(next === "providers" ? pathname : `${pathname}?tab=${next}`, { scroll: false });
   const [rows, setRows] = useState<ProviderRow[]>([]);
   const [keyPresent, setKeyPresent] = useState(true);
   const [keyHealth, setKeyHealth] = useState<KeyHealth | null>(null);
@@ -140,16 +158,11 @@ export function SettingsPage({ initialTab = "providers" }: { initialTab?: Tab })
   return (
     <div className="grid gap-3 lg:grid-cols-[200px_minmax(0,1fr)]">
       <nav className="panel flex gap-1 overflow-x-auto rounded-md p-1 lg:flex-col lg:self-start" aria-label="Settings sections">
-        {(
-          [
-            ["providers", "Data providers", "layers"],
-            ["chart", "Chart & theme", "sliders"],
-            ["notifications", "Notifications", "bell"],
-            ["data", "Data & backup", "download"],
-          ] as Array<[Tab, string, string]>
-        ).map(([id, label, icon]) => (
+        {TABS.map(([id, label, icon]) => (
           <button
             key={id}
+            aria-current={tab === id ? "page" : undefined}
+            data-testid={`settings-tab-${id}`}
             className={`flex items-center gap-2 whitespace-nowrap rounded px-2.5 py-1.5 text-left text-[12px] ${tab === id ? "bg-[var(--chip)] text-[var(--accent)]" : "text-[var(--text-dim)] hover:text-[var(--text)]"}`}
             onClick={() => setTab(id)}
           >
@@ -222,8 +235,10 @@ export function SettingsPage({ initialTab = "providers" }: { initialTab?: Tab })
             </div>
           </div>
         ) : null}
+        {tab === "appearance" ? <AppearanceSettings /> : null}
         {tab === "notifications" ? <NotificationSettings /> : null}
         {tab === "data" ? <DataSettings /> : null}
+        {tab === "security" ? <SecuritySettings /> : null}
       </div>
     </div>
   );
@@ -597,9 +612,16 @@ function NotificationSettings() {
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const [push, setPush] = useState<{ configured: boolean; publicKey: string | null; subscriptions: number } | null>(null);
-  const [worker, setWorker] = useState<{ active: boolean; lastRunAt: number | null; evaluated: number; triggered: number; lastError: string | null } | null>(
-    null,
-  );
+  const [worker, setWorker] = useState<{
+    active: boolean;
+    mode?: "loop" | "cron";
+    lastRunAt: number | null;
+    evaluated: number;
+    triggered: number;
+    lastError: string | null;
+    lastCycle?: { startedAt: number | null; finishedAt: number | null; status: string | null; message: string | null } | null;
+    cronSecretSet?: boolean;
+  } | null>(null);
   const [subscribed, setSubscribed] = useState(false);
   const [busy, setBusy] = useState(false);
   const permission = typeof Notification !== "undefined" ? Notification.permission : "unsupported";
@@ -668,9 +690,20 @@ function NotificationSettings() {
         <h2 className="mb-2 text-[12px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">Background alert worker</h2>
         <dl className="grid grid-cols-[150px_minmax(0,1fr)] gap-y-1 text-[12px]">
           <dt className="text-[var(--text-muted)]">Status</dt>
-          <dd style={{ color: worker?.active ? "var(--up)" : "var(--down)" }}>{worker?.active ? "Running (every 30s)" : "Not running"}</dd>
+          {worker?.mode === "cron" ? (
+            <dd style={{ color: worker.cronSecretSet ? "var(--text-dim)" : "var(--warn)" }} data-testid="worker-mode">
+              {worker.cronSecretSet ? "Scheduled (runs when /api/cron/alerts is called)" : "No schedule: CRON_SECRET is not set"}
+            </dd>
+          ) : (
+            <dd style={{ color: worker?.active ? "var(--up)" : "var(--down)" }} data-testid="worker-mode">
+              {worker?.active ? "Running (every 30s)" : "Not running"}
+            </dd>
+          )}
           <dt className="text-[var(--text-muted)]">Last cycle</dt>
-          <dd className="text-[var(--text-dim)]">{ago(worker?.lastRunAt ?? null)}</dd>
+          <dd className="text-[var(--text-dim)]">
+            {ago(worker?.lastCycle?.finishedAt ?? worker?.lastRunAt ?? null)}
+            {worker?.lastCycle?.status === "error" ? <span className="text-[var(--down)]"> · failed</span> : null}
+          </dd>
           <dt className="text-[var(--text-muted)]">Since start</dt>
           <dd className="num text-[var(--text-dim)]">
             {worker?.evaluated ?? 0} evaluations · {worker?.triggered ?? 0} triggers
@@ -682,10 +715,19 @@ function NotificationSettings() {
             </>
           ) : null}
         </dl>
-        <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
-          Alerts are checked by the DEVXTRADES server process, so they keep running with the browser closed. They pause when the
-          Node process stops or Windows sleeps; nothing runs in the cloud.
-        </p>
+        {worker?.mode === "cron" ? (
+          <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
+            On Vercel there is no always-running server. While DEVXTRADES is open, alerts are checked in this browser. With the browser
+            closed they are checked only when a scheduler calls <code>/api/cron/alerts</code> with <code>Authorization: Bearer CRON_SECRET</code>
+            (Vercel Cron on Hobby runs at most once a day; an external free scheduler or Vercel Pro can run it every few minutes). See
+            VERCEL_DEPLOYMENT_HINGLISH.md.
+          </p>
+        ) : (
+          <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
+            Alerts are checked by the DEVXTRADES server process, so they keep running with the browser closed. They pause when the
+            Node process stops or Windows sleeps.
+          </p>
+        )}
       </section>
 
       <section className="panel rounded-md p-3">
@@ -717,8 +759,8 @@ function NotificationSettings() {
           </div>
         )}
         <p className="mt-2 text-[11px] text-[var(--text-muted)]">
-          Push needs a secure origin: http://localhost works on this PC. Phones on your Wi-Fi need HTTPS, which this local setup does
-          not provide.
+          Push needs a secure origin: the HTTPS address of a Vercel deployment works on every device; locally, http://localhost works
+          on this PC only (phones on your Wi-Fi would need HTTPS).
         </p>
       </section>
 
@@ -737,9 +779,14 @@ function NotificationSettings() {
 }
 
 function DataSettings() {
-  const [info, setInfo] = useState<{ database: string; directory: string; backups: Array<{ file: string; bytes: number; createdAt: number }> } | null>(
-    null,
-  );
+  const [info, setInfo] = useState<{
+    database: string;
+    mode?: "sqlite" | "turso";
+    available?: boolean;
+    directory: string | null;
+    backups: Array<{ file: string; bytes: number; createdAt: number }>;
+  } | null>(null);
+  const cloud = info?.mode === "turso";
   const [sync, setSync] = useState<{ state: SyncState; at: number | null }>({ state: "idle", at: null });
   const [busy, setBusy] = useState(false);
 
@@ -774,9 +821,9 @@ function DataSettings() {
   return (
     <div className="flex flex-col gap-3">
       <section className="panel rounded-md p-3 text-[12px]">
-        <h2 className="mb-2 text-[12px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">Local database</h2>
+        <h2 className="mb-2 text-[12px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">{cloud ? "Cloud database" : "Local database"}</h2>
         <dl className="grid grid-cols-[130px_minmax(0,1fr)] gap-y-1">
-          <dt className="text-[var(--text-muted)]">SQLite file</dt>
+          <dt className="text-[var(--text-muted)]">{cloud ? "Turso (libSQL)" : "SQLite file"}</dt>
           <dd className="num break-all text-[var(--text-dim)]">{info?.database ?? "…"}</dd>
           <dt className="text-[var(--text-muted)]">Workspace sync</dt>
           <dd className="text-[var(--text-dim)]">
@@ -787,12 +834,22 @@ function DataSettings() {
           </dd>
         </dl>
         <p className="mt-2 text-[11px] text-[var(--text-muted)]">
-          Watchlists, drawings, indicator settings, templates, alerts, paper account, journal and strategies are saved to SQLite. The
-          browser keeps a cache so the app works offline and syncs when the server is back.
+          Watchlists, drawings, indicator settings, templates, alerts, paper account, journal and strategies are saved to the{" "}
+          {cloud ? "Turso database" : "SQLite file"}. The browser keeps a cache so the app works offline and syncs when the server is back.
         </p>
       </section>
 
-      <section className="panel rounded-md p-3 text-[12px]">
+      {cloud ? (
+        <section className="panel rounded-md p-3 text-[12px]" data-testid="cloud-backups">
+          <h2 className="mb-2 text-[12px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">Backups</h2>
+          <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+            File backups are not available on Vercel (no persistent disk). Use <b>Export JSON</b> below regularly, and from your PC{" "}
+            <code>npm run db:turso -- export</code> for a full copy of the Turso database. Turso also keeps its own point-in-time
+            restore window (see VERCEL_DEPLOYMENT_HINGLISH.md).
+          </p>
+        </section>
+      ) : null}
+      <section className="panel rounded-md p-3 text-[12px]" hidden={cloud}>
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <h2 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">Backups</h2>
           <span className="text-[11px] text-[var(--text-muted)]">

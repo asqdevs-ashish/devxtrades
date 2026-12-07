@@ -157,7 +157,7 @@ const STATUS_META: Record<FeedStatus, { label: string; color: string }> = {
   error: { label: "ERROR", color: "var(--down)" },
   not_configured: { label: "NOT CONFIGURED", color: "var(--warn)" },
   unavailable: { label: "UNAVAILABLE", color: "var(--warn)" },
-  demo: { label: "DEMO", color: "#a78bfa" },
+  demo: { label: "DEMO", color: "var(--demo)" },
 };
 
 export function StatusBadge({ status, detail }: { status: FeedStatus; detail?: string }) {

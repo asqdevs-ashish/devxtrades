@@ -2,6 +2,8 @@ import type { Candle } from "@/lib/market/types";
 import { sessionSegments, FOREX_SESSIONS, pipSizeFor } from "@/lib/market/sessions";
 import { applyChartType } from "./converters";
 import { valueArea } from "@/lib/indicators/math";
+import { chartThemeFor, THEME_DEFAULT_TEXT_COLOURS } from "@/lib/theme/chartTheme";
+import { DEFAULT_THEME_PRESET } from "@/lib/theme/presets";
 import {
   ABCD_LABELS,
   distToSegment,
@@ -46,45 +48,15 @@ const MIN_BAR_W = 0.5;
 const MAX_BAR_W = 80;
 const LONG_PRESS_MS = 550;
 
-const DARK: ChartTheme = {
-  background: "#0b1220",
-  grid: "#16202f",
-  text: "#cbd5e1",
-  textMuted: "#7b8aa0",
-  border: "#1e293b",
-  up: "#22c55e",
-  down: "#ef4444",
-  crosshair: "#64748b",
-  selection: "#38bdf8",
-  watermark: "rgba(148,163,184,0.07)",
-  labelBg: "#334155",
-  labelText: "#f8fafc",
-  hover: "rgba(56,189,248,0.55)",
-  drawing: "#38bdf8",
-};
+/**
+ * Text colours stored as "theme default" (any preset's default text, plus those of earlier versions): rendered with
+ * the current theme's text colour, so a label written in one theme stays readable in every other theme.
+ */
+const THEME_TEXT_DEFAULTS = THEME_DEFAULT_TEXT_COLOURS;
 
-const LIGHT: ChartTheme = {
-  background: "#ffffff",
-  grid: "#eef2f7",
-  text: "#0f172a",
-  textMuted: "#5b6b80",
-  border: "#dfe5ee",
-  up: "#16a34a",
-  down: "#dc2626",
-  crosshair: "#8a97a8",
-  selection: "#0284c7",
-  watermark: "rgba(15,23,42,0.05)",
-  labelBg: "#1e293b",
-  labelText: "#ffffff",
-  hover: "rgba(2,132,199,0.5)",
-  drawing: "#2563eb",
-};
-
-/** Text colours that were stored as "theme default" by earlier versions: rendered with the current theme's text colour. */
-const THEME_TEXT_DEFAULTS = new Set(["#cbd5e1", "#0f172a", "#e2e8f0"]);
-
+/** Midnight dark / light (the default preset). Pass a preset's theme via setOptions({ theme }) — see chartTheme.ts. */
 export function themeFor(mode: "dark" | "light"): ChartTheme {
-  return mode === "dark" ? DARK : LIGHT;
+  return chartThemeFor(DEFAULT_THEME_PRESET, mode);
 }
 
 export interface EngineCallbacks {
@@ -214,7 +186,7 @@ export class ChartEngine {
     this.ctx = ctx;
     this.callbacks = callbacks;
     this.meta = meta;
-    this.theme = themeFor(options.themeMode ?? "dark");
+    this.theme = options.theme ?? themeFor(options.themeMode ?? "dark");
     this.options = {
       theme: this.theme,
       chartType: "candles",
@@ -281,7 +253,8 @@ export class ChartEngine {
 
   // ── Public API ────────────────────────────────────────────────────────────
   setOptions(next: Partial<ChartOptions> & { themeMode?: "dark" | "light" }): void {
-    if (next.themeMode) this.theme = themeFor(next.themeMode);
+    if (next.theme) this.theme = next.theme;
+    else if (next.themeMode) this.theme = themeFor(next.themeMode);
     const changedType = next.chartType !== undefined && next.chartType !== this.options.chartType;
     const changedScale = next.scaleMode !== undefined && next.scaleMode !== this.options.scaleMode;
     this.options = { ...this.options, ...next, theme: this.theme };
@@ -620,6 +593,8 @@ export class ChartEngine {
       plot: { width: this.width - AXIS_W, height: this.height - TIME_H, axisWidth: AXIS_W, timeHeight: TIME_H },
       panes: this.panes.map((p, i) => ({ id: p.id, kind: this.paneKinds[i], top: p.top, height: p.height, min: p.min, max: p.max, auto: !this.priceScales.has(p.id) })),
       drawings: this.drawings.map((d) => ({ id: d.id, type: d.type, points: d.points.map((p) => ({ ...p })), locked: Boolean(d.locked), hidden: Boolean(d.hidden) })),
+      /** Colours the canvas is painted with right now (theme tests compare them with the selected palette). */
+      theme: { background: this.theme.background, grid: this.theme.grid, text: this.theme.text, up: this.theme.up, down: this.theme.down, drawing: this.theme.drawing },
     };
   }
 
@@ -1181,15 +1156,15 @@ export class ChartEngine {
       longPosition: this.theme.up,
       shortPosition: this.theme.down,
       highlighter: "#facc15",
-      gannFan: "#a78bfa",
-      gannBox: "#a78bfa",
-      gannSquare: "#a78bfa",
-      elliottImpulse: "#f59e0b",
-      elliottCorrection: "#f59e0b",
-      abcd: "#22c55e",
-      headShoulders: "#ef4444",
-      regression: "#38bdf8",
-      barsPattern: "#94a3b8",
+      gannFan: this.theme.drawingPalette[4] ?? this.theme.drawing,
+      gannBox: this.theme.drawingPalette[4] ?? this.theme.drawing,
+      gannSquare: this.theme.drawingPalette[4] ?? this.theme.drawing,
+      elliottImpulse: this.theme.drawingPalette[1] ?? this.theme.drawing,
+      elliottCorrection: this.theme.drawingPalette[1] ?? this.theme.drawing,
+      abcd: this.theme.up,
+      headShoulders: this.theme.down,
+      regression: this.theme.drawing,
+      barsPattern: this.theme.textMuted,
     };
     const style: Drawing["style"] = {
       color: color[type] ?? this.theme.drawing,
@@ -1408,7 +1383,7 @@ export class ChartEngine {
           if (y < main.top + 9 || y > main.top + main.height - 9) continue;
           ctx.fillStyle = plot.color;
           ctx.fillRect(plotW + 1, y - 8, AXIS_W - 1, 16);
-          ctx.fillStyle = "#0b0f14";
+          ctx.fillStyle = readableOn(plot.color);
           ctx.fillText(this.formatAxisPrice(v), plotW + 6, y);
         }
       }
@@ -1430,7 +1405,7 @@ export class ChartEngine {
         ctx.restore();
         ctx.fillStyle = color;
         ctx.fillRect(plotW + 1, y - 9, AXIS_W - 1, 18);
-        ctx.fillStyle = "#ffffff";
+        ctx.fillStyle = readableOn(color);
         ctx.fillText(this.formatAxisPrice(last.c), plotW + 6, y);
       }
     }
@@ -1512,8 +1487,8 @@ export class ChartEngine {
         ctx.lineTo(this.xForIndex(from), baseY);
         ctx.closePath();
         const grad = ctx.createLinearGradient(0, pane.top, 0, pane.top + pane.height);
-        grad.addColorStop(0, "rgba(34,197,94,0.28)");
-        grad.addColorStop(1, "rgba(34,197,94,0.02)");
+        grad.addColorStop(0, hexWithAlpha(this.theme.up, 0.28));
+        grad.addColorStop(1, hexWithAlpha(this.theme.up, 0.02));
         ctx.fillStyle = grad;
         ctx.fill();
         if (type === "baseline") {
@@ -1592,7 +1567,7 @@ export class ChartEngine {
       if (!c) continue;
       const x = this.xForIndex(i);
       const h = (c.v / (pane.max || 1)) * pane.height;
-      ctx.fillStyle = (c.c >= c.o ? this.theme.up : this.theme.down) + "99";
+      ctx.fillStyle = c.c >= c.o ? this.theme.volumeUp : this.theme.volumeDown;
       ctx.fillRect(Math.round(x - this.view.barWidth * 0.36), pane.top + pane.height - h, Math.max(1, this.view.barWidth * 0.72), h);
     }
     ctx.restore();
@@ -1658,7 +1633,7 @@ export class ChartEngine {
           const x = this.xForIndex(i);
           const y = this.valueToY(v, pane);
           const base = zeroY ?? pane.top + pane.height;
-          ctx.fillStyle = v >= 0 ? this.theme.up + "cc" : this.theme.down + "cc";
+          ctx.fillStyle = hexWithAlpha(v >= 0 ? this.theme.up : this.theme.down, 0.8);
           ctx.fillRect(Math.round(x - this.view.barWidth * 0.34), Math.min(y, base), Math.max(1, this.view.barWidth * 0.68), Math.max(1, Math.abs(base - y)));
         }
       } else {
@@ -1792,7 +1767,7 @@ export class ChartEngine {
       const y = this.yForPrice(level.price);
       const h = Math.max(1, (pane.height / buckets) * 0.86);
       const w = (vol / maxVol) * maxWidth;
-      ctx.fillStyle = level.up >= level.down ? "rgba(34,197,94,0.28)" : "rgba(239,68,68,0.28)";
+      ctx.fillStyle = hexWithAlpha(level.up >= level.down ? this.theme.up : this.theme.down, 0.28);
       ctx.fillRect(rightEdge - w, y - h / 2, w, h);
     }
     // POC + standard 70% value area (expanded from the POC) + high/low volume nodes.
@@ -1818,20 +1793,20 @@ export class ChartEngine {
       ctx.textAlign = "right";
       ctx.fillText(label, rightEdge - maxWidth - 4, y);
     };
-    drawLevel(poc.price, "#f59e0b", `POC ${this.formatAxisPrice(poc.price)}`, false);
-    drawLevel(vah, "#38bdf8", `VAH ${this.formatAxisPrice(vah)}`, true);
-    drawLevel(val, "#38bdf8", `VAL ${this.formatAxisPrice(val)}`, true);
+    drawLevel(poc.price, this.theme.accent2, `POC ${this.formatAxisPrice(poc.price)}`, false);
+    drawLevel(vah, this.theme.selection, `VAH ${this.formatAxisPrice(vah)}`, true);
+    drawLevel(val, this.theme.selection, `VAL ${this.formatAxisPrice(val)}`, true);
     ctx.font = "8px ui-monospace, monospace";
     ctx.textAlign = "left";
     for (const p of va.hvn) {
       const y = this.yForPrice(p);
-      ctx.fillStyle = "#a78bfa";
+      ctx.fillStyle = this.theme.drawingPalette[4] ?? this.theme.selection;
       ctx.fillRect(rightEdge + 1, y - 1, 4, 2);
       ctx.fillText("HVN", rightEdge - maxWidth - 26, y);
     }
     for (const p of va.lvn) {
       const y = this.yForPrice(p);
-      ctx.fillStyle = "#64748b";
+      ctx.fillStyle = this.theme.textMuted;
       ctx.fillRect(rightEdge + 1, y - 1, 4, 2);
       ctx.fillText("LVN", rightEdge - maxWidth - 26, y);
     }
@@ -1927,7 +1902,7 @@ export class ChartEngine {
       const active =
         (this.dragging?.mode === "separator" && this.dragging.separatorIndex === i) ||
         (!this.dragging && this.hover !== null && Math.abs(this.hover.y - this.panes[i].top) <= SEPARATOR_GRAB);
-      ctx.strokeStyle = active ? this.theme.hover : this.theme.border;
+      ctx.strokeStyle = active ? this.theme.hover : this.theme.paneSeparator;
       ctx.lineWidth = active ? 3 : 1;
       ctx.beginPath();
       ctx.moveTo(0, y);

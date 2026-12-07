@@ -1,4 +1,4 @@
-import { getDb } from "./db";
+import { getDb, writeBehind, writeThrough, type Statement } from "./db";
 import { decryptSecret, encryptSecret, SecretKeyError, secretHint } from "./secrets";
 import { catalogEntry, PROVIDER_CATALOG, type ProviderKey } from "@/lib/providers/catalog";
 import { encryptionKeyFormat, parseEnvBoolean, PROVIDER_ENV, type EncryptionKeyFormat } from "@/lib/config/envSpec";
@@ -14,6 +14,8 @@ import { encryptionKeyFormat, parseEnvBoolean, PROVIDER_ENV, type EncryptionKeyF
  *
  * Read path used by adapters is synchronous (node:sqlite is synchronous) and memoised; any write invalidates
  * the memo so a saved key is used by the very next market-data request — no restart required.
+ * In turso mode (Vercel) the synchronous reads hit this instance's runtime mirror (src/server/runtime.ts) and every
+ * write goes to Turso first (writeThrough) or in the background (writeBehind), see src/server/db.ts.
  */
 export type CredentialSource = "env" | "settings" | "public" | "none";
 export type SettingSource = "env" | "settings" | "default";
@@ -245,10 +247,9 @@ export interface SaveProviderInput {
   credentials?: Record<string, string>;
 }
 
-export function saveProviderConfig(provider: ProviderKey, input: SaveProviderInput): void {
+export async function saveProviderConfig(provider: ProviderKey, input: SaveProviderInput): Promise<void> {
   const entry = catalogEntry(provider);
   if (!entry) throw new Error(`Unknown provider ${provider}`);
-  const db = getDb();
   const now = Date.now();
   const existing = readRow(provider);
   const environment =
@@ -259,28 +260,29 @@ export function saveProviderConfig(provider: ProviderKey, input: SaveProviderInp
     throw new Error(`Invalid environment ${environment}`);
   }
   const enabled = input.enabled ?? (existing ? existing.enabled === 1 : true);
-  db.exec("BEGIN");
-  try {
-    db.prepare(
-      `INSERT INTO provider_config (provider, enabled, environment, updated_at) VALUES (?, ?, ?, ?)
+  const statements: Statement[] = [
+    {
+      sql: `INSERT INTO provider_config (provider, enabled, environment, updated_at) VALUES (?, ?, ?, ?)
        ON CONFLICT(provider) DO UPDATE SET enabled = excluded.enabled, environment = excluded.environment, updated_at = excluded.updated_at`,
-    ).run(provider, enabled ? 1 : 0, environment, now);
-    const allowed = new Set(entry.fields.map((f) => f.key));
-    for (const [field, raw] of Object.entries(input.credentials ?? {})) {
-      if (!allowed.has(field)) continue;
-      const value = String(raw ?? "").trim();
-      if (!value) continue;
-      db.prepare(
-        `INSERT INTO provider_credentials (provider, field, ciphertext, hint, updated_at) VALUES (?, ?, ?, ?, ?)
+      args: [provider, enabled ? 1 : 0, environment, now],
+    },
+  ];
+  const allowed = new Set(entry.fields.map((f) => f.key));
+  for (const [field, raw] of Object.entries(input.credentials ?? {})) {
+    if (!allowed.has(field)) continue;
+    const value = String(raw ?? "").trim();
+    if (!value) continue;
+    statements.push({
+      sql: `INSERT INTO provider_credentials (provider, field, ciphertext, hint, updated_at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(provider, field) DO UPDATE SET ciphertext = excluded.ciphertext, hint = excluded.hint, updated_at = excluded.updated_at`,
-      ).run(provider, field, encryptSecret(value), entry.fields.find((f) => f.key === field)?.secret ? secretHint(value) : value, now);
-    }
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
+      args: [provider, field, encryptSecret(value), entry.fields.find((f) => f.key === field)?.secret ? secretHint(value) : value, now],
+    });
   }
-  invalidateProviderConfig(provider);
+  try {
+    await writeThrough(statements);
+  } finally {
+    invalidateProviderConfig(provider);
+  }
 }
 
 /**
@@ -332,38 +334,44 @@ function parseOptions(json: string | null | undefined): Record<string, unknown> 
  */
 export function setProviderOption(provider: ProviderKey, key: string, value: unknown): void {
   const options = { ...parseOptions(readRow(provider)?.options_json), [key]: value };
-  try {
-    getDb()
-      .prepare(
-        `INSERT INTO provider_config (provider, enabled, updated_at, options_json) VALUES (?, 1, ?, ?)
+  writeBehind([
+    {
+      sql: `INSERT INTO provider_config (provider, enabled, updated_at, options_json) VALUES (?, 1, ?, ?)
          ON CONFLICT(provider) DO UPDATE SET options_json = excluded.options_json`,
-      )
-      .run(provider, Date.now(), JSON.stringify(options));
-  } catch {
-    /* best effort */
+      args: [provider, Date.now(), JSON.stringify(options)],
+    },
+  ]);
+  invalidateProviderConfig(provider);
+}
+
+export async function removeProviderConfig(provider: ProviderKey): Promise<void> {
+  try {
+    await writeThrough([
+      { sql: "DELETE FROM provider_credentials WHERE provider = ?", args: [provider] },
+      { sql: "DELETE FROM provider_config WHERE provider = ?", args: [provider] },
+      { sql: "DELETE FROM candle_cache WHERE provider = ?", args: [provider] },
+    ]);
+  } finally {
+    invalidateProviderConfig(provider);
   }
-  invalidateProviderConfig(provider);
 }
 
-export function removeProviderConfig(provider: ProviderKey): void {
-  const db = getDb();
-  db.prepare("DELETE FROM provider_credentials WHERE provider = ?").run(provider);
-  db.prepare("DELETE FROM provider_config WHERE provider = ?").run(provider);
-  db.prepare("DELETE FROM candle_cache WHERE provider = ?").run(provider);
-  invalidateProviderConfig(provider);
-}
-
-export function recordTestResult(provider: ProviderKey, ok: boolean, message: string, status: string | null = null): void {
-  const db = getDb();
+export async function recordTestResult(provider: ProviderKey, ok: boolean, message: string, status: string | null = null): Promise<void> {
   const now = Date.now();
-  db.prepare(
-    `INSERT INTO provider_config (provider, enabled, updated_at, last_test_at, last_test_ok, last_test_message, last_test_status)
+  try {
+    await writeThrough([
+      {
+        sql: `INSERT INTO provider_config (provider, enabled, updated_at, last_test_at, last_test_ok, last_test_message, last_test_status)
      VALUES (?, 1, ?, ?, ?, ?, ?)
      ON CONFLICT(provider) DO UPDATE SET last_test_at = excluded.last_test_at, last_test_ok = excluded.last_test_ok,
        last_test_message = excluded.last_test_message, last_test_status = excluded.last_test_status`,
-  ).run(provider, now, now, ok ? 1 : 0, message.slice(0, 500), status);
-  if (ok) markProviderSuccess(provider);
-  invalidateProviderConfig(provider);
+        args: [provider, now, now, ok ? 1 : 0, message.slice(0, 500), status],
+      },
+    ]);
+    if (ok) markProviderSuccess(provider);
+  } finally {
+    invalidateProviderConfig(provider);
+  }
 }
 
 const lastSuccessWrite = new Map<string, number>();
@@ -374,11 +382,7 @@ export function markProviderSuccess(provider: string): void {
   // Throttle disk writes to one per 30s per provider.
   if (now - (lastSuccessWrite.get(provider) ?? 0) < 30_000) return;
   lastSuccessWrite.set(provider, now);
-  try {
-    getDb().prepare("UPDATE provider_config SET last_success_at = ? WHERE provider = ?").run(now, provider);
-  } catch {
-    /* non-critical */
-  }
+  writeBehind([{ sql: "UPDATE provider_config SET last_success_at = ? WHERE provider = ?", args: [now, provider] }]);
 }
 
 const successInMemory = new Map<string, number>();

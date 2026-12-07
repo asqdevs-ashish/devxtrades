@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: **2026-12-06** · Next.js 16.4.6 · React 19.2 · Node 24.22 · branch history in local git (`git log`).
+Last updated: **2026-12-07** · Next.js 16.4.6 · React 19.2 · Node 24.22 · branch history in local git (`git log`).
 
 ## Phase summary
 
@@ -21,6 +21,7 @@ Last updated: **2026-12-06** · Next.js 16.4.6 · React 19.2 · Node 24.22 · br
 | 12 | Final polish: drawing auto-exit, axis-aware wheel/drag, context menu, Refresh vs Reload, resizable workspace, themes (incl. System), persistence, real-interaction E2E (93 unit, 41 E2E passed) — see `FINAL_POLISH_REPORT.md` | VERIFIED |
 | 13 | Global EMA profile (one EMA set synced to every chart, SQLite slice `emaProfile`, deterministic migration of per-chart EMAs, EMA templates), Refresh chart → live (latest data, newest candle, same zoom, auto-follow), labelled Go to real-time, honest DISCONNECTED state (111 unit, 48 E2E passed, real stop/start checked in the browser) — see `GLOBAL_EMA_REPORT.md`, `REFRESH_TO_LIVE_REPORT.md` | VERIFIED |
 | 14 | Environment & API configuration: `.env.local` ↔ encrypted Settings precedence (per field, flags, `OANDA_ENV`), source shown in Settings, startup key validation, `npm run env:check`, `npm run providers:check`, sectioned `.env.example`, honest calendar/news, auth-failure status, provider facts re-verified 2026-12-06 — see `ENVIRONMENT_SETUP.md`, `ENV_SETUP_HINGLISH.md` | VERIFIED (keyed providers: NOT TESTED with real keys — none supplied) |
+| 15 | Single-owner sign-in (env + scrypt, DB sessions, remember device, CSRF, lockout, Settings → Security), SQLite + Turso store, 12 themes × dark/light + System, responsive QA at 10 viewports, Vercel compatibility (no disk persistence, cron secret, SW, region) — see `AUTH_SETUP_HINGLISH.md`, `THEME_GUIDE.md`, `VERCEL_DEPLOYMENT_HINGLISH.md`, `PRODUCTION_READINESS_REPORT.md` | VERIFIED locally · Vercel/Turso cloud NOT DEPLOYED |
 
 ## Bugs found and fixed in the existing code
 
@@ -175,6 +176,36 @@ forex pairs, 1m to 1D, with a live SignalR stream in the browser. Details: `BIQU
 69. The gap after a dropped stream was refetched only when SignalR's own automatic reconnect succeeded, not when
     DEVXTRADES had to start a fresh connection after a failed start. Both paths now refetch.
 
+## Sign-in, themes, responsive, Vercel (2026-12-07): bugs found and fixed
+
+70. `.gitignore` had `data/`, which also ignored `src/app/api/v1/data/*` (backup / export / import routes): they were
+    **never committed**. Now `/data/` (root only); the routes show up in `git status`.
+71. Component classes (`.btn`, `.chip`, `.input`, `.tool-grid-btn`) are unlayered CSS, so their `display` beat
+    Tailwind's layered `hidden` / `sm:inline-flex`: controls meant to be hidden on phones were shown and the top bar was
+    445 px wide on a 390 px phone. Explicit responsive rules for those classes fix it.
+72. The sign-in page loaded the workspace store, which hydrated defaults and marked them "pending" for the server:
+    signing in from that state could have overwritten the saved workspace. The sign-in page is now store-free, and the
+    sync layer suspends itself on 401 / not-configured.
+73. The service worker cached the `/` navigation: after sign-out it could show a cached private page. Only successful,
+    non-redirected navigations other than `/login` are cached now (cache `dx-v3`), and sign-out clears caches.
+74. Phone landscape (844×390): the sign-in button was below the fold, and the docked bottom panel left the chart
+    almost no height. Compact sign-in layout; the bottom panel opens as an overlay there (closed by default, not saved).
+75. Binance stream: a rotated socket's late `close` scheduled a second connection (duplicate socket every 21 h); a
+    silent half-open socket was only flagged, never replaced; bars missed while disconnected were not refetched.
+76. `npm run setup` ran during `npm run build` on Vercel and would create `.env.local` there; skipped on Vercel now.
+77. Migrations marked destructive ran automatically; they now need an explicit flag.
+78. The Status page did not show which database is in use; it now shows mode + host/path and the deployment.
+79. Binance stream: the reconnect backoff restarted as soon as a socket opened, so a server that accepts and drops at
+    once was retried about every second, each time with a REST resync. The backoff now restarts only after data or 10 s
+    open, and the resync runs at most once per 10 s per chart.
+80. E2E isolation: test servers loaded the owner's real `.env.local` (provider keys and toggles: real credits used,
+    results depended on the plan) and the main one ran `setup-env` against it. Test servers now start with every
+    `.env.example` variable empty and a test-only encryption key, and a test run never writes `.env.local`.
+81. Sign-in is now configured directly in `.env.local` / Vercel: `AUTH_USERNAME` + `AUTH_PASSWORD` +
+    `AUTH_SESSION_SECRET` (an empty secret is generated by `npm run dev` / `npm start`). `npm run auth:setup` is
+    optional (hash instead of the password) and refuses while `AUTH_PASSWORD` is set; setting both is refused.
+    Changing `AUTH_PASSWORD` and restarting signs every device out.
+
 ## Open external dependencies
 
 - Nothing for live gold, silver, oil and forex: BiQuote needs no key (only network access to biquote.io, including
@@ -182,3 +213,6 @@ forex pairs, 1m to 1D, with a live SignalR stream in the browser. Details: `BIQU
 - Optional: your free keys (Alpha Vantage, Twelve Data) and/or an OANDA practice account as additional forex and
   commodity sources. See `FREE_PROVIDER_SETUP.md`.
 - `npm run vapid` if you want Web Push.
+- **`AUTH_SESSION_SECRET`** (required): your `.env.local` has username + password, but the secret is shorter than 32
+  characters, so the app shows the setup notice. Empty it (`AUTH_SESSION_SECRET=`) and restart with `npm run dev`.
+- For the cloud: GitHub, Turso and Vercel accounts (free plans) — see `VERCEL_DEPLOYMENT_HINGLISH.md`.

@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
+import { signedInContext } from "./fixtures";
 import { mkdirSync } from "node:fs";
 
 test.describe("Settings → Data Providers", () => {
@@ -68,7 +69,10 @@ test.describe("responsive layout", () => {
   for (const [name, width, height] of SIZES) {
     test(`no horizontal overflow at ${name} (chart + settings)`, async ({ browser }, testInfo) => {
       test.skip(testInfo.project.name === "mobile", "sizes are set explicitly");
-      const context = await browser.newContext({ viewport: { width, height }, isMobile: width < 768, hasTouch: width < 768 });
+      const context = await signedInContext(
+        await browser.newContext({ viewport: { width, height }, isMobile: width < 768, hasTouch: width < 768 }),
+        new URL(testInfo.project.use.baseURL!).origin,
+      );
       const page = await context.newPage();
       mkdirSync("test-results/screens", { recursive: true });
       for (const path of ["/", "/settings"]) {

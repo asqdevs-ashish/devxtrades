@@ -51,6 +51,13 @@ describe("envSpec", () => {
     const names = ENV_VARS.map((v) => v.name);
     expect(new Set(names).size).toBe(names.length);
     expect(names.filter((n) => n.startsWith("NEXT_PUBLIC_"))).toEqual([]);
-    expect(ENV_VARS.filter((v) => v.required).map((v) => v.name)).toEqual(["APP_ENCRYPTION_KEY"]);
+    expect(ENV_VARS.filter((v) => v.required).map((v) => v.name)).toEqual([
+      "APP_ENCRYPTION_KEY",
+      "AUTH_USERNAME",
+      "AUTH_PASSWORD",
+      "AUTH_SESSION_SECRET",
+    ]);
+    // Every secret stays server-side: the browser never needs one.
+    for (const v of ENV_VARS.filter((v) => v.secret)) expect(v.name.startsWith("NEXT_PUBLIC_")).toBe(false);
   });
 });

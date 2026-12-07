@@ -1,6 +1,7 @@
+import { requireApiSession } from "@/server/auth/guard";
 import type { NextRequest } from "next/server";
 import { fail, ok } from "@/lib/api/respond";
-import { readJson, rejectCrossSite } from "@/lib/api/guard";
+import { readJson } from "@/lib/api/guard";
 import { catalogEntry, type ProviderKey } from "@/lib/providers/catalog";
 import { testProvider } from "@/lib/providers";
 import { clearProviderCache } from "@/lib/providers/cache";
@@ -14,8 +15,9 @@ export const dynamic = "force-dynamic";
  * saved (they are never persisted by this route). The result message never contains the key.
  */
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const blocked = rejectCrossSite(req);
-  if (blocked) return blocked;
+  const auth = await requireApiSession(req);
+  if (auth instanceof Response) return auth;
+
   const { id } = await params;
   if (!catalogEntry(id)) return fail(404, "UNKNOWN_PROVIDER", `Unknown provider ${id}`);
   const body = await readJson<{ credentials?: Record<string, string>; environment?: string | null }>(req, 64 * 1024).catch(
@@ -28,7 +30,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       ? await withTemporaryCredentials(id as ProviderKey, body, () => testProvider(id as ProviderKey))
       : await testProvider(id as ProviderKey);
   clearProviderCache();
-  if (!unsaved) recordTestResult(id as ProviderKey, result.ok, result.message, result.status);
+  if (!unsaved) await recordTestResult(id as ProviderKey, result.ok, result.message, result.status).catch(() => undefined);
   // Never echo anything that could contain the submitted secret.
   const secrets = Object.values(body.credentials ?? {}).filter((v) => typeof v === "string" && v.length >= 4);
   const message = secrets.reduce((m, s) => m.split(s).join("••••"), result.message);

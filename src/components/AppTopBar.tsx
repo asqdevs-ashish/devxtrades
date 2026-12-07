@@ -11,6 +11,9 @@ import { Btn, StatusBadge } from "./ui";
 import { Icon } from "./icons";
 import { InstallButton } from "./PwaManager";
 import { BrandMark, Wordmark } from "./brand";
+import { QuickThemeMenu, ThemeSwatchRow } from "./theme/ThemeCards";
+import { AccountMenu, confirmAndSignOut } from "./auth/AccountMenu";
+import { useOwner } from "@/lib/client/owner";
 
 const NAV = [
   { href: "/", label: "Chart" },
@@ -36,6 +39,7 @@ export function AppTopBar() {
   const online = useOnlineStatus();
   const [showSearch, setShowSearch] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
+  const owner = useOwner();
 
   const liveProviders = status?.providers.filter((p) => p.configured && p.provider !== "demo") ?? [];
   const binanceLive = status?.providers.find((p) => p.provider === "binance")?.configured;
@@ -80,7 +84,7 @@ export function AppTopBar() {
             <StatusBadge status="error" detail={statusError} />
           </span>
         ) : settings.dataMode === "demo" ? (
-          <span className="chip" style={{ color: "#a78bfa", background: "rgba(167,139,250,0.14)" }}>
+          <span className="chip" style={{ color: "var(--demo)", background: "color-mix(in srgb, var(--demo) 14%, transparent)" }}>
             DEMO
           </span>
         ) : binanceLive ? (
@@ -101,7 +105,7 @@ export function AppTopBar() {
             LIVE
           </button>
           <button
-            className={`px-2 py-1 text-[11px] ${settings.dataMode === "demo" ? "bg-[var(--chip)] text-[#a78bfa]" : "text-[var(--text-muted)]"}`}
+            className={`px-2 py-1 text-[11px] ${settings.dataMode === "demo" ? "bg-[var(--chip)] text-[var(--demo)]" : "text-[var(--text-muted)]"}`}
             onClick={() => updateSettings({ dataMode: "demo" })}
             title="Simulated data, clearly labelled"
           >
@@ -110,9 +114,12 @@ export function AppTopBar() {
         </div>
 
         <InstallButton />
-        <Link href="/settings" className="tool-grid-btn" title="Settings · Data providers" aria-label="Settings">
+        <Link href="/settings" className="tool-grid-btn hidden sm:inline-flex" title="Settings · Data providers" aria-label="Settings">
           <Icon name="settings" size={15} />
         </Link>
+        <span className="hidden md:contents">
+          <QuickThemeMenu />
+        </span>
         <button
           className="tool-grid-btn"
           onClick={() => updateSettings({ theme: settings.theme === "dark" ? "light" : settings.theme === "light" ? "system" : "dark" })}
@@ -124,6 +131,9 @@ export function AppTopBar() {
         >
           <Icon name={settings.theme === "dark" ? "moon" : settings.theme === "light" ? "sun" : "monitor"} size={15} />
         </button>
+        <span className="hidden md:contents">
+          <AccountMenu />
+        </span>
         <button className="tool-grid-btn md:hidden" onClick={() => setShowMenu(true)} aria-label="Menu">
           <Icon name="menu" size={16} />
         </button>
@@ -165,6 +175,27 @@ export function AppTopBar() {
             <div className="border-t border-[var(--border)] p-3">
               <Btn className="w-full" onClick={() => setShowSearch(true)}>
                 <Icon name="search" size={13} /> Search instrument
+              </Btn>
+            </div>
+            <div className="border-t border-[var(--border)] p-3" data-testid="mobile-theme">
+              <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">Colour theme</h3>
+              <ThemeSwatchRow />
+            </div>
+            <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] p-3 text-[12px]" data-testid="mobile-account">
+              <Icon name="user" size={14} />
+              <span className="min-w-0 flex-1 truncate">
+                Signed in as <b>{owner ?? "owner"}</b>
+              </span>
+              <Btn
+                onClick={() => {
+                  router.push("/settings?tab=security");
+                  setShowMenu(false);
+                }}
+              >
+                <Icon name="shield" size={13} /> Devices
+              </Btn>
+              <Btn onClick={() => void confirmAndSignOut("this")} data-testid="mobile-logout">
+                <Icon name="logout" size={13} /> Sign out
               </Btn>
             </div>
           </div>

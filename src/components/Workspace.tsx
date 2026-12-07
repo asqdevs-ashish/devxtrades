@@ -87,6 +87,13 @@ export function Workspace() {
   const asideRef = useRef<HTMLElement | null>(null);
   const isLg = useMediaQuery("(min-width: 1024px)");
   const isMd = useMediaQuery("(min-width: 768px)");
+  /**
+   * Phone in landscape (wide but short, e.g. 844×390): the docked bottom panel would leave the chart almost no height.
+   * There the panel opens as an overlay above its tab bar, closed by default. This state is per session only, so the
+   * saved desktop layout (bottomOpen, heights) is never changed by turning a phone sideways.
+   */
+  const isShort = useMediaQuery("(min-width: 768px) and (max-height: 520px)");
+  const [shortPanelOpen, setShortPanelOpen] = useState(false);
   const { vw, vh } = useWindowSize();
 
   const hydrated = useAppStore((s) => s.hydrated);
@@ -107,6 +114,7 @@ export function Workspace() {
   const bottomHeight = clamp(ws.bottomHeights[bottomTab] ?? defaultBottomHeight(bottomTab), BOTTOM_MIN, bottomMax);
   const rightInFlow = isLg && ws.rightOpen;
   const rightAsDrawer = !isLg && isMd && drawerOpen;
+  const panelOpen = isShort ? shortPanelOpen : ws.bottomOpen;
 
   const toggleRight = () => {
     if (isLg) updateWorkspace({ rightOpen: !ws.rightOpen });
@@ -292,8 +300,12 @@ export function Workspace() {
           </div>
 
           {/* Bottom panel (tablet + desktop) */}
-          <div className="hidden shrink-0 flex-col border-t border-[var(--border)] bg-[var(--panel)] md:flex" data-testid="bottom-panel">
-            {ws.bottomOpen ? (
+          <div
+            className="relative hidden shrink-0 flex-col border-t border-[var(--border)] bg-[var(--panel)] md:flex"
+            data-testid="bottom-panel"
+            data-overlay={isShort ? "true" : undefined}
+          >
+            {panelOpen && !isShort ? (
               <Splitter
                 orientation="horizontal"
                 label="Resize bottom panel"
@@ -317,8 +329,12 @@ export function Workspace() {
               {BOTTOM_TABS.map((t) => (
                 <button
                   key={t.value}
-                  className={`tab ${bottomTab === t.value && ws.bottomOpen ? "tab-active" : ""}`}
-                  onClick={() => updateWorkspace({ bottomTab: t.value, bottomOpen: true })}
+                  className={`tab ${bottomTab === t.value && panelOpen ? "tab-active" : ""}`}
+                  onClick={() => {
+                    if (!isShort) return updateWorkspace({ bottomTab: t.value, bottomOpen: true });
+                    if (bottomTab !== t.value) updateWorkspace({ bottomTab: t.value });
+                    setShortPanelOpen(bottomTab !== t.value || !shortPanelOpen);
+                  }}
                 >
                   {t.label}
                   {t.value === "alerts" && alerts.length ? <span className="ml-1 rounded bg-[var(--chip)] px-1 text-[10px]">{alerts.length}</span> : null}
@@ -339,16 +355,20 @@ export function Workspace() {
                 </button>
                 <button
                   className="tool-grid-btn"
-                  onClick={() => updateWorkspace({ bottomOpen: !ws.bottomOpen })}
-                  title={ws.bottomOpen ? "Collapse panel" : "Expand panel"}
-                  aria-label={ws.bottomOpen ? "Collapse bottom panel" : "Expand bottom panel"}
+                  onClick={() => (isShort ? setShortPanelOpen((v) => !v) : updateWorkspace({ bottomOpen: !ws.bottomOpen }))}
+                  title={panelOpen ? "Collapse panel" : "Expand panel"}
+                  aria-label={panelOpen ? "Collapse bottom panel" : "Expand bottom panel"}
                 >
-                  <Icon name="chevronDown" size={14} style={{ transform: ws.bottomOpen ? "" : "rotate(180deg)" }} />
+                  <Icon name="chevronDown" size={14} style={{ transform: panelOpen ? "" : "rotate(180deg)" }} />
                 </button>
               </div>
             </div>
-            {ws.bottomOpen ? (
-              <div className="overflow-auto p-2" style={{ height: bottomHeight }} data-testid="bottom-panel-body">
+            {panelOpen ? (
+              <div
+                className={`overflow-auto p-2 ${isShort ? "absolute inset-x-0 bottom-full z-30 border-t border-[var(--border)] bg-[var(--panel)] shadow-2xl" : ""}`}
+                style={{ height: isShort ? Math.round(vh * 0.62) : bottomHeight }}
+                data-testid="bottom-panel-body"
+              >
                 {bottomTab === "alerts" ? (
                   <AlertsPanel defaultInstrumentId={active.instrumentId} defaultTimeframe={active.timeframe} />
                 ) : bottomTab === "paper" ? (

@@ -2,7 +2,8 @@
 
 Personal, free-first trading-analysis terminal for **Forex, Crypto and Commodities** — a TradingView-style
 workspace (left drawing toolbar, top chart toolbar, right watchlist, bottom panels) running locally on Windows as
-a PWA. Single user, local SQLite, **no Docker, no Redis, no PostgreSQL, no cloud**.
+a PWA, or on Vercel with a free Turso database. One owner account (`AUTH_USERNAME` + `AUTH_PASSWORD` written in `.env.local`),
+**no Docker, no Redis, no PostgreSQL, no self-hosted database server**.
 
 > Analysis + paper trading only. No real-money order execution. No stocks/ETFs/options. Prices are never faked:
 > every quote and chart shows its provider, price type and status (LIVE · DELAYED · HISTORICAL · STALE · DEMO ·
@@ -16,7 +17,17 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:3000>. The first run creates `.env.local` from `.env.example` (with a random encryption key;
+Then put your sign-in in `.env.local` and restart (`Ctrl+C`, `npm run dev`) — no command needed:
+
+```
+AUTH_USERNAME=ramkumar
+AUTH_PASSWORD=your-own-password-10-plus-characters
+AUTH_SESSION_SECRET=
+```
+
+(`AUTH_SESSION_SECRET` left empty is filled with a random value by `npm run dev`.) Open <http://localhost:3000> and
+sign in. Until those are set, the app shows a setup notice and nobody can sign in
+([`AUTH_SETUP_HINGLISH.md`](./AUTH_SETUP_HINGLISH.md)). The first run creates `.env.local` from `.env.example` (with a random encryption key;
 an existing file or key is never replaced) and `data/devxtrades.db`. Crypto works immediately (keyless Binance /
 Coinbase / Kraken); forex daily charts work keyless via ECB reference rates.
 
@@ -52,13 +63,15 @@ or simply `.\devxtrades.ps1` (installs, builds once, starts, opens the browser).
 | `npm run typecheck` | TypeScript strict check |
 | `npm run lint` | ESLint |
 | `npm test` | Vitest unit tests |
-| `npm run test:e2e` | Playwright E2E on a production build with an isolated test DB (`npx playwright install chromium` once) |
+| `npm run test:e2e` | Playwright E2E on a production build with an isolated test DB; your `.env.local` values are not used (every documented variable starts empty) and the file is never written (`npx playwright install chromium` once) |
 | `npm run db:migrate` | Apply SQLite migrations (also automatic on start) |
 | `npm run db:backup` | Consistent backup into `data/backups/` |
+| `npm run auth:setup` | **Optional** (not needed when `AUTH_PASSWORD` is in `.env.local`): stores a scrypt hash (`AUTH_PASSWORD_HASH`) instead of the plain password; refuses to run while `AUTH_PASSWORD` is set (`-- --show` prints the AUTH_ lines for Vercel, `-- --rotate-secret` signs every device out) |
+| `npm run db:turso -- <cmd>` | Turso (cloud) database: `verify`, `migrate`, `push` (copy local data up; your local file is only read), `export [file]`, `import <file>` — see [`VERCEL_DEPLOYMENT_HINGLISH.md`](./VERCEL_DEPLOYMENT_HINGLISH.md) |
 | `npm run vapid` | Generate Web Push keys into `.env.local` |
 | `npm run setup` | Create `.env.local` (from `.env.example`) / `data/` if missing; never overwrites (runs automatically before dev/build/start) |
 | `npm run env:check` | Validate `.env.local`, encryption key (incl. that it decrypts saved keys), database, provider flags/sources; prints no secrets |
-| `npm run providers:check` | Test every enabled provider through the running app: CONNECTED / NOT CONFIGURED / AUTHENTICATION FAILED / RATE LIMITED / DATA UNAVAILABLE / PROVIDER DISCONNECTED (`--public-only`, `--only=…`, `--url=…`) |
+| `npm run providers:check` | Signs in (asks for your password, hidden; signs out again) and tests every enabled provider through the running app: CONNECTED / NOT CONFIGURED / AUTHENTICATION FAILED / RATE LIMITED / DATA UNAVAILABLE / PROVIDER DISCONNECTED (`--public-only`, `--only=…`, `--url=…`) |
 
 ## What you get
 
@@ -78,6 +91,17 @@ or simply `.\devxtrades.ps1` (installs, builds once, starts, opens the browser).
   fit / zoom, go to real-time, add alert / horizontal / vertical line at the clicked price, remove all drawings / indicators, chart settings, fullscreen — keyboard operable.
   Drawing tools **return to the cursor** after each object (or stay active: Settings → Chart & theme). Esc or
   right-click cancels an unfinished drawing.
+- **Owner sign-in**: one username + password from `.env.local` / Vercel env (scrypt hash, never the password);
+  HttpOnly session cookie (`__Host-` + Secure on HTTPS), SameSite=Lax, CSRF token on every change, "Remember this
+  device" for 30 days (survives restarts and redeploys), lockout after 5 failed sign-ins (stored in the database),
+  safe redirects. **Settings → Security**: signed-in devices, sign out this device / one device / all devices. Every
+  API route checks the session on the server; only the sign-in page, health check, static and PWA files are public.
+- **12 colour themes** (Midnight, Graphite, Nord, Dracula, Monokai, Solarized, Ocean, Forest, Emerald, Amber, Rose,
+  Violet), each dark + light, plus System mode: Settings → Appearance (live previews, hover to preview, Apply /
+  Cancel) or the palette button in the top bar. Switches instantly without reload; the chart canvas follows; zoom,
+  layout, EMA and drawing colours are kept ([`THEME_GUIDE.md`](./THEME_GUIDE.md)).
+- **Responsive**: 1920×1080 down to 360×800 phones and phone landscape — bottom navigation and sheets on phones, no
+  horizontal scrolling (checked by Playwright at 10 viewports).
 - **Workspace**: resizable + collapsible right panel (watchlist / order book splitter), bottom panel height per tab,
   draggable split in 2- and 4-chart layouts; Dark / Light / System theme. Panel sizes, zoom, visible range, price
   scale, drawings, indicators, theme and drawing behaviour are restored after reload or restart.
@@ -113,6 +137,8 @@ or simply `.\devxtrades.ps1` (installs, builds once, starts, opens the browser).
   plot, AND/OR groups, cooldown, expiry, duplicate prevention, history). Optional Web Push.
 - Watchlists, screener, paper trading, strategy tester, journal, status page. (Economic calendar: unavailable — no free API; see `KNOWN_LIMITATIONS.md`.)
 - **PWA**: installable, offline shell, update prompt, offline/stale banners; cached prices are never shown as live.
+- **Database**: local SQLite file on your PC, or Turso (libSQL, free tier) on Vercel — same code path, explicit
+  `DATABASE_MODE`; on Vercel without Turso the app shows a clear error instead of using a temporary file.
 - **Local data**: one SQLite file — workspace, drawings, templates, alerts, paper account, journal, encrypted
   provider keys; backup/restore, JSON export/import, reset with confirmation (Settings → Data & backup).
 
@@ -120,6 +146,10 @@ or simply `.\devxtrades.ps1` (installs, builds once, starts, opens the browser).
 
 | File | Contents |
 |---|---|
+| [`AUTH_SETUP_HINGLISH.md`](./AUTH_SETUP_HINGLISH.md) | Hinglish: owner username/password, remember device, sign out, lockout, password change |
+| [`VERCEL_DEPLOYMENT_HINGLISH.md`](./VERCEL_DEPLOYMENT_HINGLISH.md) | Hinglish: GitHub → Turso → Vercel, env vars, data migration, domain, updates, rollback, restore |
+| [`THEME_GUIDE.md`](./THEME_GUIDE.md) | The 12 themes, modes, how switching works, how to add a theme |
+| [`PRODUCTION_READINESS_REPORT.md`](./PRODUCTION_READINESS_REPORT.md) | What was verified for production, screenshots, what is NOT verified |
 | [`ENV_SETUP_HINGLISH.md`](./ENV_SETUP_HINGLISH.md) | Hinglish beginner guide: `.env.local` on Windows 11 / VS Code / PowerShell |
 | [`FREE_PROVIDER_SETUP.md`](./FREE_PROVIDER_SETUP.md) | Hinglish: free signups, which key goes in which variable, limits |
 | [`FREE_API_RESEARCH.md`](./FREE_API_RESEARCH.md) | Verified free-tier facts, links, live probe log |
@@ -138,3 +168,5 @@ or simply `.\devxtrades.ps1` (installs, builds once, starts, opens the browser).
 ## Requirements
 
 Windows 11, **Node.js 22.13+** (built-in `node:sqlite`; tested on Node 24.22), npm. No other software.
+Optional cloud: a GitHub account, Vercel Hobby (free) and Turso Free (no credit card required — turso.tech/pricing,
+checked 2026-12-07).

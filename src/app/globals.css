@@ -1,28 +1,44 @@
 @import "tailwindcss";
 
+/* Default palette = Midnight (src/lib/theme/presets.ts). The active preset is applied as inline CSS variables on
+   <html> by ThemeManager / the inline script in app/layout.tsx; these values are only the first-visit fallback. */
 :root {
   --bg: #070b13;
   --bg-elev: #0b1220;
+  --workspace: #0b1220;
   --panel: #0f1726;
   --panel-2: #131c2c;
+  --toolbar: #0b1220;
   --border: #1e293b;
   --border-strong: #29364a;
   --text: #e2e8f0;
   --text-dim: #94a3b8;
-  --text-muted: #64748b;
+  --text-muted: #7186a0;
   --accent: #38bdf8;
   --accent-strong: #0ea5e9;
+  --accent-2: #f59e0b;
+  --on-accent: #04121d;
   --up: #22c55e;
   --down: #ef4444;
+  --success: #22c55e;
   --warn: #f59e0b;
-  --chip: #172033;
+  --error: #ef4444;
+  --selected: #183c54;
+  --hover: #212a3a;
+  --chip: #212a3a;
+  --chart-bg: #0b1220;
+  --grid: #16202f;
+  --tooltip-bg: #334155;
+  --tooltip-text: #f8fafc;
 }
 
 .light {
   --bg: #f5f7fb;
   --bg-elev: #ffffff;
+  --workspace: #ffffff;
   --panel: #ffffff;
   --panel-2: #f8fafc;
+  --toolbar: #ffffff;
   --border: #e2e8f0;
   --border-strong: #cbd5e1;
   --text: #0f172a;
@@ -30,10 +46,20 @@
   --text-muted: #64748b;
   --accent: #0284c7;
   --accent-strong: #0369a1;
+  --accent-2: #d97706;
+  --on-accent: #ffffff;
   --up: #16a34a;
   --down: #dc2626;
+  --success: #16a34a;
   --warn: #d97706;
-  --chip: #eef2f7;
+  --error: #dc2626;
+  --selected: #dceef7;
+  --hover: #eceff1;
+  --chip: #eceff1;
+  --chart-bg: #ffffff;
+  --grid: #eef2f7;
+  --tooltip-bg: #1e293b;
+  --tooltip-text: #ffffff;
 }
 
 * {
@@ -116,12 +142,12 @@ textarea {
 .btn-primary {
   background: var(--accent-strong);
   border-color: var(--accent-strong);
-  color: #04121d;
+  color: var(--on-accent);
   font-weight: 600;
 }
 .btn-primary:hover {
-  background: var(--accent);
-  color: #04121d;
+  background: color-mix(in srgb, var(--accent-strong) 85%, var(--text));
+  color: var(--on-accent);
 }
 .btn-danger {
   color: var(--down);
@@ -273,9 +299,151 @@ table.grid-table tbody tr:hover {
 /* ---------- Theme: native controls (scrollbars, date pickers, form fields) follow the app theme ---------- */
 :root {
   color-scheme: dark;
+  /* DEMO label: the same violet in every colour theme (readable on dark and on light backgrounds). */
+  --demo: #a78bfa;
 }
 .light {
   color-scheme: light;
+  --demo: #6d28d9;
+}
+
+/* ---------- Responsive display utilities on component classes ----------
+   .btn / .tool-grid-btn / .chip / .input set `display` outside any CSS layer, which beats Tailwind's layered
+   utilities: `hidden sm:inline-flex` used to hide nothing (the phone top bar overflowed and pushed the Menu button
+   off-screen). These rules give the responsive display utilities their intended effect on those classes. */
+.btn.hidden,
+.tool-grid-btn.hidden,
+.chip.hidden,
+.input.hidden {
+  display: none;
+}
+@media (min-width: 40rem) {
+  .btn.sm\:hidden,
+  .tool-grid-btn.sm\:hidden,
+  .chip.sm\:hidden,
+  .input.sm\:hidden {
+    display: none;
+  }
+  .btn.sm\:inline-flex,
+  .tool-grid-btn.sm\:inline-flex,
+  .chip.sm\:inline-flex,
+  .input.sm\:inline-flex {
+    display: inline-flex;
+  }
+  .btn.sm\:flex,
+  .tool-grid-btn.sm\:flex,
+  .chip.sm\:flex,
+  .input.sm\:flex {
+    display: flex;
+  }
+  .btn.sm\:block,
+  .tool-grid-btn.sm\:block,
+  .chip.sm\:block,
+  .input.sm\:block {
+    display: block;
+  }
+  .btn.sm\:inline-block,
+  .tool-grid-btn.sm\:inline-block,
+  .chip.sm\:inline-block,
+  .input.sm\:inline-block {
+    display: inline-block;
+  }
+}
+@media (min-width: 48rem) {
+  .btn.md\:hidden,
+  .tool-grid-btn.md\:hidden,
+  .chip.md\:hidden,
+  .input.md\:hidden {
+    display: none;
+  }
+  .btn.md\:inline-flex,
+  .tool-grid-btn.md\:inline-flex,
+  .chip.md\:inline-flex,
+  .input.md\:inline-flex {
+    display: inline-flex;
+  }
+  .btn.md\:flex,
+  .tool-grid-btn.md\:flex,
+  .chip.md\:flex,
+  .input.md\:flex {
+    display: flex;
+  }
+  .btn.md\:block,
+  .tool-grid-btn.md\:block,
+  .chip.md\:block,
+  .input.md\:block {
+    display: block;
+  }
+  .btn.md\:inline-block,
+  .tool-grid-btn.md\:inline-block,
+  .chip.md\:inline-block,
+  .input.md\:inline-block {
+    display: inline-block;
+  }
+}
+@media (min-width: 64rem) {
+  .btn.lg\:hidden,
+  .tool-grid-btn.lg\:hidden,
+  .chip.lg\:hidden,
+  .input.lg\:hidden {
+    display: none;
+  }
+  .btn.lg\:inline-flex,
+  .tool-grid-btn.lg\:inline-flex,
+  .chip.lg\:inline-flex,
+  .input.lg\:inline-flex {
+    display: inline-flex;
+  }
+  .btn.lg\:flex,
+  .tool-grid-btn.lg\:flex,
+  .chip.lg\:flex,
+  .input.lg\:flex {
+    display: flex;
+  }
+  .btn.lg\:block,
+  .tool-grid-btn.lg\:block,
+  .chip.lg\:block,
+  .input.lg\:block {
+    display: block;
+  }
+  .btn.lg\:inline-block,
+  .tool-grid-btn.lg\:inline-block,
+  .chip.lg\:inline-block,
+  .input.lg\:inline-block {
+    display: inline-block;
+  }
+}
+@media (min-width: 80rem) {
+  .btn.xl\:hidden,
+  .tool-grid-btn.xl\:hidden,
+  .chip.xl\:hidden,
+  .input.xl\:hidden {
+    display: none;
+  }
+  .btn.xl\:inline-flex,
+  .tool-grid-btn.xl\:inline-flex,
+  .chip.xl\:inline-flex,
+  .input.xl\:inline-flex {
+    display: inline-flex;
+  }
+  .btn.xl\:flex,
+  .tool-grid-btn.xl\:flex,
+  .chip.xl\:flex,
+  .input.xl\:flex {
+    display: flex;
+  }
+  .btn.xl\:block,
+  .tool-grid-btn.xl\:block,
+  .chip.xl\:block,
+  .input.xl\:block {
+    display: block;
+  }
+  .btn.xl\:inline-block,
+  .tool-grid-btn.xl\:inline-block,
+  .chip.xl\:inline-block,
+  .input.xl\:inline-block {
+    display: inline-block;
+  }
 }
 
 /* ---------- Splitters (panels, chart grid, order book) ---------- */
@@ -458,8 +626,8 @@ body.is-resizing iframe {
 }
 .realtime-btn:hover,
 .realtime-btn:focus-visible {
-  background: var(--accent);
-  color: #fff;
+  background: var(--accent-strong);
+  color: var(--on-accent);
   outline: none;
 }
 /* Feed not live (stale / disconnected / historical …): same action, warning colour, honest label. */
@@ -578,4 +746,99 @@ body.is-resizing iframe {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-muted);
+}
+
+/* ---------- Sign-in screen ---------- */
+.login-shell {
+  background:
+    radial-gradient(1200px 600px at 10% -10%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%),
+    radial-gradient(900px 500px at 110% 110%, color-mix(in srgb, var(--accent-2) 10%, transparent), transparent 60%),
+    var(--bg);
+}
+/* Short landscape screens (phone on its side): brand beside the form so "Sign in" stays above the fold. */
+@media (max-height: 520px) and (min-width: 600px) {
+  .login-main {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+  .login-layout {
+    display: grid;
+    grid-template-columns: 180px minmax(0, 1fr);
+    align-items: center;
+    gap: 24px;
+    max-width: 700px;
+  }
+  .login-brand {
+    margin-bottom: 0;
+  }
+  .login-desc {
+    display: none;
+  }
+  .login-form {
+    padding: 14px 18px;
+  }
+  .login-fields {
+    margin-top: 10px;
+  }
+  .login-fields > :not(:last-child) {
+    margin-bottom: 10px;
+  }
+  .login-fields > * + * {
+    margin-top: 0 !important;
+  }
+}
+/* Same short landscape screens in the workspace: keep each chart bar to one row (scrolls sideways if needed) so the
+   chart keeps its height. Nothing is removed: every control stays reachable by scrolling the bar. */
+@media (max-height: 520px) and (min-width: 600px) {
+  .chart-header,
+  .chart-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+  .chart-header::-webkit-scrollbar,
+  .chart-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+  .chart-header > *,
+  .chart-toolbar > * {
+    flex-shrink: 0;
+  }
+  .chart-bidask {
+    display: none !important;
+  }
+}
+/* 16px text: iOS Safari does not zoom into the field; 44px: comfortable touch target. */
+.input.login-input {
+  height: 44px;
+  font-size: 16px;
+  padding: 0 12px;
+  border-radius: 8px;
+}
+@media (min-width: 768px) {
+  .input.login-input {
+    font-size: 14px;
+  }
+}
+.input:disabled {
+  opacity: 0.6;
+}
+.login-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 2px solid color-mix(in srgb, var(--on-accent) 35%, transparent);
+  border-top-color: var(--on-accent);
+  animation: login-spin 0.7s linear infinite;
+}
+@keyframes login-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 1px;
 }

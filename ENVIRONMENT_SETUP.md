@@ -16,13 +16,21 @@ npm install
 npm run dev
 ```
 
+Then write your owner sign-in in `.env.local` (`AUTH_USERNAME`, `AUTH_PASSWORD`, leave `AUTH_SESSION_SECRET=` empty —
+see §3.2a) and restart (`Ctrl+C`, `npm run dev`). No command is needed for this. Until those are set the app starts
+but shows "Sign-in is not set up yet" and every private API answers `503 AUTH_NOT_CONFIGURED`: nothing can be read
+or changed until an owner exists.
+
 `npm run dev` (and `npm run build` / `npm start`) first runs `scripts/setup-env.mjs` (`npm run setup`), which:
 
 1. creates `data/` (SQLite lives at `data/devxtrades.db`);
 2. if `.env.local` does **not** exist: creates it from `.env.example` (all sections and comments, every
    key empty) and fills in a random 32-byte `APP_ENCRYPTION_KEY`;
 3. if `.env.local` exists: never rewrites it — only appends `APP_ENCRYPTION_KEY` when that line is missing or
-   empty. **An existing key is never replaced** (a different key makes keys saved in Settings unreadable).
+   empty. **An existing key is never replaced** (a different key makes keys saved in Settings unreadable);
+4. if `AUTH_SESSION_SECRET` is empty (or missing while `AUTH_USERNAME` / `AUTH_PASSWORD` are set): fills it with
+   64 random characters in place (the value is not printed). A secret that is already set is never changed.
+   Every other line of `.env.local` stays byte-for-byte the same. (Skipped on Vercel.)
 
 On server start `src/instrumentation.ts` opens the database, applies migrations, validates the environment (encryption
 key format **and** that it decrypts the saved credentials, `DATA_MODE`, provider flags), logs one line per provider
@@ -63,9 +71,60 @@ here are read; DEVXTRADES does not use DhanHQ or any other provider not listed.
 | `APP_ENCRYPTION_KEY` | **yes** — auto-created by `npm run setup` | — | 32-byte key (base64, or 64 hex characters) that encrypts keys saved in Settings. **Never change it once keys are saved; back it up with the database.** A passphrase still works (SHA-256 derived) and is kept for compatibility. |
 | `SQLITE_DATABASE_PATH` | no | `data/devxtrades.db` | Database file (created automatically) |
 | `DATA_MODE` | no | `live` | `live` = real providers only; `demo` = simulated data everywhere, labelled DEMO |
-| `APP_URL` | no | `http://127.0.0.1:3000` | Address of the running app, used by `npm run providers:check` |
+| `APP_URL` | no | `http://127.0.0.1:3000` | Address of the running app, used by `npm run providers:check`. On Vercel: the production `https://` address (the app never builds links from it, so a wrong value cannot break sign-in) |
 | `NODE_ENV` | **do not set** | automatic | `npm run dev` → development, `npm start` → production. `env:check` warns if it is in `.env.local` |
 | `PORT` | **not supported** | 3000 | The npm scripts pass `-p 3000`. Other port: `npx next dev -H 127.0.0.1 -p 3001` (or `npx next start …` after a build) and set `APP_URL` to match |
+
+### 3.2a Owner sign-in
+
+You write these yourself in `.env.local` (on Vercel: Project → Settings → Environment Variables) and restart; they
+are read only on the server (`process.env`, never a `NEXT_PUBLIC_` variable) and never sent to the browser, an API
+response, a log or the database. Details and Hinglish walkthrough: [`AUTH_SETUP_HINGLISH.md`](./AUTH_SETUP_HINGLISH.md).
+
+```
+AUTH_USERNAME=ramkumar
+AUTH_PASSWORD=your-own-password-10-plus-characters
+AUTH_SESSION_SECRET=
+AUTH_REMEMBER_DAYS=30
+AUTH_SESSION_VERSION=1
+AUTH_LOGIN_MAX_ATTEMPTS=5
+AUTH_LOGIN_LOCKOUT_MINUTES=15
+```
+
+| Variable | Required | Secret | Default | Purpose |
+|---|---|---|---|---|
+| `AUTH_USERNAME` | **yes** | no (keep private) | — | The single owner's username |
+| `AUTH_PASSWORD` | **yes** | **yes** | — | The owner's password, ≥ 10 characters (max 1024). Compared in constant time (HMAC-SHA256 + `crypto.timingSafeEqual`). In `.env.local` write `$` as `\$` (Next expands `$NAME` even inside quotes) and put a password containing `#` in double quotes (unquoted, everything from `#` on is a comment). On Vercel paste it as is |
+| `AUTH_SESSION_SECRET` | **yes** | **yes** | — | ≥ 32 random characters; signs session cookies and CSRF tokens. Leave it **empty** locally: `npm run dev` / `npm start` fill it. On Vercel set it yourself. Changing it signs every device out |
+| `AUTH_PASSWORD_HASH` | no | **yes** | — | Optional alternative to `AUTH_PASSWORD`: a `scrypt:N:r:p:salt:hash` written by `npm run auth:setup`, for keeping no plain password on disk. Setting both is refused (setup notice, `env:check` FAIL) |
+| `AUTH_REMEMBER_DAYS` | no | no | `30` | Lifetime of "Remember this device" (1–365), renewed while the app is used |
+| `AUTH_SESSION_VERSION` | no | no | `1` | Change it to sign every device out at the next request |
+| `AUTH_LOGIN_MAX_ATTEMPTS` | no | no | `5` | Failed sign-ins per address before a lockout (1–100); a global counter allows 4× this |
+| `AUTH_LOGIN_LOCKOUT_MINUTES` | no | no | `15` | Lockout length (1–1440) |
+
+Changing the username or password (then restarting) also signs every device out: each session stores a keyed
+fingerprint of them (an HMAC over a scrypt of the password, never the password). `npm run env:check` validates the three
+required variables (presence, length, `#` / `$` pitfalls, example passwords) without printing any value.
+
+### 3.2b Database mode
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_MODE` | empty = automatic | `sqlite` = the local file (`SQLITE_DATABASE_PATH`); `turso` = Turso / libSQL. Empty: `turso` when `TURSO_DATABASE_URL` is set, else `sqlite`. Any other value is an error |
+| `TURSO_DATABASE_URL` | — | `libsql://<db>-<org>.turso.io`. Put it in **Vercel**, not in `.env.local` (otherwise `npm run dev` uses the cloud database too). For `npm run db:turso` put it in `.env.turso.local` (git-ignored) |
+| `TURSO_AUTH_TOKEN` | — | **Secret.** Database token; never printed, scrubbed from error messages |
+
+On Vercel (`VERCEL=1`, set by Vercel) the `sqlite` mode is **refused** — even when set explicitly — because a Vercel
+Function has no persistent disk: the app answers `503 DB_NOT_CONFIGURED` with instructions and creates no file. An
+outdated Turso schema answers `503 DB_SCHEMA_OUTDATED` until `npm run db:turso -- migrate` has run; migrations are
+never applied automatically to Turso, and a migration marked destructive is refused unless explicitly allowed
+(`--allow-destructive`, `DEVX_ALLOW_DESTRUCTIVE_MIGRATIONS=1` for the local file). Deployment walkthrough:
+[`VERCEL_DEPLOYMENT_HINGLISH.md`](./VERCEL_DEPLOYMENT_HINGLISH.md).
+
+| Mode | Where data lives | Backups |
+|---|---|---|
+| `sqlite` (your PC) | `data/devxtrades.db` | Settings → Data & backup (files in `data/backups/`), `npm run db:backup` |
+| `turso` (Vercel) | Turso cloud database | `npm run db:turso -- export` (JSON to `data/backups/` on your PC), Settings → Export JSON, Turso point-in-time restore (Free: 1 day) |
 
 ### 3.3 B. Cryptocurrency — public, no keys
 
@@ -113,7 +172,8 @@ Settings say "unavailable"; no events are invented.
 |---|---|---|
 | `WEB_PUSH_PUBLIC_KEY` / `WEB_PUSH_PRIVATE_KEY` | private: **yes** | VAPID pair. Generate with `npm run vapid` (writes both into `.env.local`; rotate with `npm run vapid -- --force`, which invalidates existing subscriptions) |
 | `WEB_PUSH_SUBJECT` | no | `mailto:you@example.com` or an `https://` URL (default `mailto:devxtrades@localhost`) |
-| `DEVXTRADES_DISABLE_WORKER` | no | `true` stops the in-process alert worker (default `false`, checks every 30 s) |
+| `DEVXTRADES_DISABLE_WORKER` | no | `true` stops the in-process alert worker (default `false`, checks every 30 s). On Vercel the loop is never started |
+| `CRON_SECRET` | **yes** | 16+ random characters. `GET /api/cron/alerts` runs one alert cycle when called with `Authorization: Bearer <CRON_SECRET>` (constant-time compare; a database lock prevents overlapping runs). Empty = the endpoint answers 503. Needed only on Vercel / without the in-process worker |
 
 Email notifications are not implemented, so there are no SMTP variables.
 
@@ -137,7 +197,9 @@ account ID, invalid `OANDA_ENV` or flags, `X_ENABLED=true` without a key, a key 
 such as `your-key-here`); only one of the two VAPID keys; `NEXT_PUBLIC_*` secrets; unused variables (e.g. `DHAN_*`).
 Exit code 1 only for real problems; unconfigured optional providers are notes.
 
-`providers:check` calls `APP_URL` (or `--url=`) → `/api/v1/settings/providers` and, for each enabled + configured
+`providers:check` first checks `/api/health`, then signs in as the owner (asks for the password with hidden input;
+username defaults to `AUTH_USERNAME`; for scripts `DEVX_USERNAME` / `DEVX_PASSWORD`), without "remember this device",
+and signs that session out at the end. It calls `APP_URL` (or `--url=`) → `/api/v1/settings/providers` and, for each enabled + configured
 provider, the same **Test connection** the Settings page uses. Results: **CONNECTED**, **NOT CONFIGURED** (keyed
 provider without a key → *NOT TESTED*, no request made), **AUTHENTICATION FAILED**, **RATE LIMITED**,
 **DATA UNAVAILABLE**, **PROVIDER DISCONNECTED**, **DISABLED**. Options: `--public-only` (spends no API credits),
@@ -149,8 +211,9 @@ are also stored and shown in Settings (Last test).
 
 `npm run dev` and `npm start` bind to **127.0.0.1** (this PC only). `npm run dev:lan` binds to all interfaces so a
 phone on the same Wi-Fi can open `http://<PC-IP>:3000` — anyone on that network could then use the app, and
-browsers will not allow PWA install / Web Push over plain HTTP from a LAN IP. Mutating API routes reject
-cross-site requests (Origin / Sec-Fetch-Site check).
+browsers will not allow PWA install / Web Push over plain HTTP from a LAN IP. Every page and API route requires the
+owner's session (checked on the server against the database); mutating routes also reject cross-site requests
+(Origin / Sec-Fetch-Site check) and require the CSRF token.
 
 ## 5. Web Push (optional)
 
@@ -159,13 +222,20 @@ npm run vapid
 ```
 
 Restart DEVXTRADES, open **Settings → Notifications → Enable push on this device**. Works on `http://localhost`.
-Phones need HTTPS (not provided by this local setup).
+Phones need HTTPS: not provided by this local setup, provided by a Vercel deployment (put the same `WEB_PUSH_*` values
+in Vercel and set `WEB_PUSH_SUBJECT` to a real `mailto:` address).
 
 ## 6. Background alerts — honest limits
 
 The alert worker runs **inside the DEVXTRADES Node process** every 30 s, independent of open browser tabs. It stops
 when the process stops, when you close the terminal, or when Windows sleeps/hibernates. Nothing runs while the PC
 is off.
+
+On **Vercel** there is no long-running process, so this loop is not started. Alerts are checked by the open browser
+and by `GET /api/cron/alerts` whenever a scheduler calls it. Vercel Cron on Hobby runs at most once a day (more often
+fails the deployment), so the free option for frequent checks is an external scheduler (every 5 min ≈ 8,640
+invocations / month of the 1,000,000 included). Vercel Pro would allow per-minute cron — not required and not
+configured. Details: [`VERCEL_DEPLOYMENT_HINGLISH.md`](./VERCEL_DEPLOYMENT_HINGLISH.md) section 11.
 
 ### Optional: start DEVXTRADES automatically at logon (Task Scheduler)
 
@@ -206,3 +276,9 @@ Copy the project folder **including `data\` and `.env.local`**, run `npm install
 | Port 3000 busy | `npx next start -H 127.0.0.1 -p 3001` and `APP_URL=http://127.0.0.1:3001` |
 | Stale UI after an update | The app shows "A new version is available → Reload"; or hard-reload (Ctrl+Shift+R) |
 | `node:sqlite` error | Node.js older than 22.13 — upgrade Node |
+| "Sign-in is not set up yet" / `503 AUTH_NOT_CONFIGURED` | The notice names the variable. Set `AUTH_USERNAME`, `AUTH_PASSWORD`, `AUTH_SESSION_SECRET` (empty is fine locally) in `.env.local`, restart |
+| "AUTH_SESSION_SECRET must be at least 32 characters" | Delete its value (`AUTH_SESSION_SECRET=`) and run `npm run dev`: a new one is generated |
+| "Incorrect username or password" with the right password | Restarted after editing `.env.local`? `#` or `$` in the password (see §3.2a)? `npm run env:check` → Owner sign-in section |
+| "Too many failed sign-in attempts" | Wait for the lockout (`AUTH_LOGIN_LOCKOUT_MINUTES`, default 15) |
+| "This deployment has no production database" | Vercel without `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` — add them, redeploy |
+| "Production database schema is at version …" | `npm run db:turso -- migrate` |

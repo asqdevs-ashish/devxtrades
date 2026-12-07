@@ -17,6 +17,11 @@ export interface Migration {
    * functions in src/lib so the browser (for offline copies of the workspace) and the server share one implementation.
    */
   data?: "global-ema-profile";
+  /**
+   * Destructive migrations (DROP / data-rewriting) must set this. scripts/db-turso.mjs refuses to apply them to the
+   * production database without --allow-destructive. Every migration so far is additive.
+   */
+  destructive?: boolean;
 }
 
 export const MIGRATIONS: Migration[] = [
@@ -122,4 +127,52 @@ CREATE TABLE app_settings (
     // existing rows keep working and simply show their last message until the next test.
     sql: "ALTER TABLE provider_config ADD COLUMN last_test_status TEXT;",
   },
+  {
+    version: 4,
+    name: "owner_auth_and_jobs",
+    // Single-owner authentication (the credentials themselves live in environment variables, never here):
+    //  - auth_sessions: one row per signed-in browser profile. Only a SHA-256 of the session id is stored, so a copy
+    //    of the database cannot be replayed as a cookie. credential_fp ties the session to the configured
+    //    username + password hash: changing the password signs every device out.
+    //  - auth_login_attempts: failed-login counters per (hashed) client address plus one global counter, shared by
+    //    every Vercel Function instance through the database.
+    //  - job_locks: single-runner lock + last result for scheduled jobs (alert checks from Vercel Cron).
+    sql: `
+CREATE TABLE auth_sessions (
+  id_hash TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  renewed_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  remember INTEGER NOT NULL,
+  session_version TEXT NOT NULL,
+  credential_fp TEXT NOT NULL,
+  label TEXT NOT NULL,
+  user_agent TEXT,
+  revoked_at INTEGER
+);
+CREATE INDEX idx_auth_sessions_expires ON auth_sessions (expires_at);
+
+CREATE TABLE auth_login_attempts (
+  key TEXT PRIMARY KEY,
+  failures INTEGER NOT NULL DEFAULT 0,
+  window_started_at INTEGER NOT NULL,
+  locked_until INTEGER,
+  last_attempt_at INTEGER NOT NULL
+);
+
+CREATE TABLE job_locks (
+  name TEXT PRIMARY KEY,
+  holder TEXT,
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  last_started_at INTEGER,
+  last_finished_at INTEGER,
+  last_status TEXT,
+  last_message TEXT
+);
+`,
+  },
 ];
+
+/** Highest schema version this code needs (the production database must be at least this). */
+export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce((m, x) => Math.max(m, x.version), 0);

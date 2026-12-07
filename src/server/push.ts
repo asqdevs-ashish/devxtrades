@@ -1,5 +1,5 @@
 import webpush from "web-push";
-import { getDb } from "./db";
+import { getStore } from "./db";
 
 /**
  * Web Push (VAPID). Keys live in `.env.local` (generate with `npm run vapid`). Browsers only allow push on
@@ -33,29 +33,28 @@ export interface PushSubscriptionJson {
   expirationTime?: number | null;
 }
 
-export function saveSubscription(sub: PushSubscriptionJson): void {
+export async function saveSubscription(sub: PushSubscriptionJson): Promise<void> {
   if (!sub?.endpoint || !sub.keys?.p256dh || !sub.keys?.auth) throw new Error("Invalid push subscription");
   if (!/^https:\/\//.test(sub.endpoint)) throw new Error("Push endpoint must be https");
-  getDb()
-    .prepare(
-      `INSERT INTO push_subscriptions (endpoint, json, created_at) VALUES (?, ?, ?)
+  await (await getStore()).run(
+    `INSERT INTO push_subscriptions (endpoint, json, created_at) VALUES (?, ?, ?)
        ON CONFLICT(endpoint) DO UPDATE SET json = excluded.json`,
-    )
-    .run(sub.endpoint, JSON.stringify(sub), Date.now());
+    [sub.endpoint, JSON.stringify(sub), Date.now()],
+  );
 }
 
-export function removeSubscription(endpoint: string): void {
-  getDb().prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").run(endpoint);
+export async function removeSubscription(endpoint: string): Promise<void> {
+  await (await getStore()).run("DELETE FROM push_subscriptions WHERE endpoint = ?", [endpoint]);
 }
 
-export function subscriptionCount(): number {
-  return (getDb().prepare("SELECT COUNT(*) AS n FROM push_subscriptions").get() as { n: number }).n;
+export async function subscriptionCount(): Promise<number> {
+  return Number((await (await getStore()).get<{ n: number }>("SELECT COUNT(*) AS n FROM push_subscriptions"))?.n ?? 0);
 }
 
 /** Sends to every stored subscription; prunes subscriptions the push service reports as gone. */
 export async function sendPushToAll(payload: { title: string; body: string; tag?: string; url?: string }): Promise<number> {
   if (!ensureVapid()) return 0;
-  const rows = getDb().prepare("SELECT endpoint, json FROM push_subscriptions").all() as Array<{ endpoint: string; json: string }>;
+  const rows = await (await getStore()).all<{ endpoint: string; json: string }>("SELECT endpoint, json FROM push_subscriptions");
   let sent = 0;
   await Promise.all(
     rows.map(async (row) => {
@@ -64,7 +63,7 @@ export async function sendPushToAll(payload: { title: string; body: string; tag?
         sent++;
       } catch (err) {
         const status = (err as { statusCode?: number }).statusCode;
-        if (status === 404 || status === 410) removeSubscription(row.endpoint);
+        if (status === 404 || status === 410) await removeSubscription(row.endpoint).catch(() => undefined);
       }
     }),
   );
