@@ -99,6 +99,7 @@ OANDA (metal/energy/agri CFDs) uses the section-C variables — set them once. (
 |---|---|---|
 | `ALPHAVANTAGE_ENABLED` | no | on/off override for Alpha Vantage |
 | `ALPHAVANTAGE_API_KEY` | **yes** | Alpha Vantage free key: gold/silver, WTI/Brent/natural gas, agri/copper, FX end-of-day (25 requests/day) |
+| `BIQUOTE_ENABLED` | no | on/off override for BiQuote (public, **no key**). Live broker CFD quotes for gold, silver, platinum, palladium, WTI/Brent/natural gas, base metals and 19 forex pairs, 1m to 1D, with a live SignalR stream in the browser. Empty = on (Settings toggle). See BIQUOTE_INTEGRATION_REPORT.md |
 
 ### 3.6 E. Economic calendar & news — unavailable
 

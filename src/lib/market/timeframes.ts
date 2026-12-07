@@ -54,6 +54,9 @@ export const NATIVE_TIMEFRAMES: Record<string, string[]> = {
   twelvedata: ["1m", "5m", "15m", "30m", "45m", "1h", "2h", "4h", "1D", "1W", "1M"],
   alphavantage: ["1D", "1W", "1M"],
   frankfurter: ["1D"],
+  // BiQuote /api/{symbol}/ohlc and SubscribeCandles: 1m 5m 15m 30m 1h 4h 1d (400 "Invalid interval" otherwise, checked
+  // 2026-12-07). Other chart timeframes are aggregated exactly from these.
+  biquote: ["1m", "5m", "15m", "30m", "1h", "4h", "1D"],
   demo: TIMEFRAMES.map((t) => t.id),
 };
 
@@ -105,6 +108,17 @@ export function twelveDataInterval(id: string): string {
   };
   return map[id] ?? "1h";
 }
+
+/** BiQuote interval strings (REST `interval` and SignalR SubscribeCandles). */
+export function biquoteInterval(id: string): string {
+  return id === "1D" ? "1d" : id;
+}
+
+/**
+ * BiQuote keeps a rolling window per interval, not an archive (docs, verified 2026-12-07): the newest 300 bars on 1m,
+ * 288 on 5m, 192 on 15m/30m, 168 on 1h, 180 on 4h and 500 on 1d, plus the bar that is still open.
+ */
+export const BIQUOTE_WINDOW: Record<string, number> = { "1m": 300, "5m": 288, "15m": 192, "30m": 192, "1h": 168, "4h": 180, "1D": 500 };
 
 /** OANDA granularity strings. */
 export function oandaGranularity(id: string): string {

@@ -12,7 +12,8 @@ export type ProviderKey =
   | "oanda"
   | "twelvedata"
   | "alphavantage"
-  | "frankfurter";
+  | "frankfurter"
+  | "biquote";
 
 export type ProviderSection = "crypto" | "forex" | "commodity" | "news" | "calendar";
 
@@ -169,6 +170,22 @@ export const PROVIDER_CATALOG: ProviderCatalogEntry[] = [
     pricingUrl: "https://www.alphavantage.co/premium/",
     signupUrl: "https://www.alphavantage.co/support/#api-key",
     caveat: "Energy/agri series come from EIA/FRED/IMF and are single-value spot or monthly index prices, not OHLC futures.",
+  },
+  {
+    id: "biquote",
+    label: "BiQuote (public)",
+    sections: ["forex", "commodity"],
+    assets: "Gold XAUUSD, silver XAGUSD, platinum, palladium, WTI (USOIL), Brent (UKOIL), natural gas, base metals + forex pairs (MetaTrader 5 broker CFD quotes)",
+    pricing: "free-public",
+    pricingLabel: "Public API – No key required",
+    freeTier: "No key, no signup. REST OHLC (1m 5m 15m 30m 1h 4h 1d) + SignalR live ticks and closed candles.",
+    limits:
+      "15,000 REST requests/min per IP (HTTP 429 + Retry-After beyond). The SignalR stream is unmetered. Candles are rolling windows: 300×1m, 288×5m, 192×15m/30m, 168×1h, 180×4h, 500×1d.",
+    realtime: "Live SignalR stream in the browser (ticks build the open bar, ReceiveCandle replaces each closed bar); REST when the stream is down",
+    fields: [],
+    docsUrl: "https://biquote.io/docs/",
+    caveat:
+      "Indicative OTC broker (MetaTrader 5) CFD quotes, not exchange-licensed data; no SLA. Volume is tick count, not traded volume. Terms allow display in your own app but not redistribution of the raw feed.",
   },
   {
     id: "frankfurter",

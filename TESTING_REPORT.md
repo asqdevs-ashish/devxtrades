@@ -1,6 +1,6 @@
 # Testing report
 
-Run on **2026-12-07** (provider plan crash fix, §3.8; earlier: Twelve Data credit optimisation, §3.7), **2026-12-06** (environment & API configuration; earlier the same day: global EMA + refresh-to-live; 2026-12-04 final polish), Windows 11, Node 24.22.0, npm 11.19.1, from `E:\trade-a2`. All numbers below are from the
+Run on **2026-12-07** (BiQuote provider, §3.9; provider plan crash fix, §3.8; earlier: Twelve Data credit optimisation, §3.7), **2026-12-06** (environment & API configuration; earlier the same day: global EMA + refresh-to-live; 2026-12-04 final polish), Windows 11, Node 24.22.0, npm 11.19.1, from `E:\trade-a2`. All numbers below are from the
 final run of this session; nothing was suppressed or skipped to get a green result (skips are per-device guards,
 listed below).
 
@@ -10,9 +10,9 @@ listed below).
 |---|---|---|
 | TypeScript (strict) | `npm run typecheck` | ✅ 0 errors |
 | ESLint | `npm run lint` | ✅ 0 errors, 0 warnings |
-| Unit tests | `npm test` | ✅ **16 files, 177/177 passed** (2026-12-07 plan crash fix: 32 new — §3.8; Twelve Data credits: 18 new — Twelve Data gateway, budget, plan, client request sharing; 2026-12-06: 16 for `.env.local` precedence, auth-failure classification, Alpha Vantage error bodies, key scrubbing, key health, env spec) |
-| Production build | `npm run build` | ✅ compiled, **0 warnings** (re-run 2026-12-07 after the plan crash fix) (an Edge-trace warning introduced mid-way by the new startup check was fixed by moving Node-only startup into `src/server/startup.ts`) |
-| E2E (production build, isolated `data/e2e/e2e-test.db`) | `npm run test:e2e` | ✅ **64 passed, 0 failed, 0 flaky, 60 skipped** in 7.9 min (2026-12-07, after the plan crash fix; desktop 1440×900 + Pixel 7): 57 earlier tests + 7 provider-error tests (§3.8); the 3 real-key tests are opt-in (skipped without `TD_REAL_DB`). Previous full run (credit optimisation): 57 passed in 7.7 min. The run before that had **2 failures**: Frankfurter (ECB) answered "fetch failed" for a minute (02:46 UTC; reachable again right after), and the USD/INR test then left its instrument in the shared workspace so a mobile chart test failed too. That test now restores the instrument in `finally`; re-run of both files: 20/20 |
+| Unit tests | `npm test` | ✅ **18 files, 211/211 passed** (2026-12-07 BiQuote: 34 new — §3.9; plan crash fix: 32 new — §3.8; Twelve Data credits: 18 new — Twelve Data gateway, budget, plan, client request sharing; 2026-12-06: 16 for `.env.local` precedence, auth-failure classification, Alpha Vantage error bodies, key scrubbing, key health, env spec) |
+| Production build | `npm run build` | ✅ compiled, **0 warnings** (re-run 2026-12-07 after BiQuote) (an Edge-trace warning introduced mid-way by the new startup check was fixed by moving Node-only startup into `src/server/startup.ts`) |
+| E2E (production build, isolated `data/e2e/e2e-test.db`) | `npm run test:e2e` | ✅ **71 passed, 0 failed, 67 skipped** in 7.5 min (2026-12-07, after BiQuote; desktop 1440×900 + Pixel 7): 64 earlier tests + 7 BiQuote tests (§3.9). Two earlier full runs that day each had 1 failure. (1) `workspace.spec.ts` "drawings persist": the rectangle click did not register (4 drawings expected, 3 saved). It passed alone (7/7) and in both later full runs, and BiQuote is not involved. (2) The first version of the BiQuote reconnect assertion, fixed as described in §3.9; the spec then passed 21/21 over `--repeat-each=3`. Previous: 64 passed after the plan crash fix: 57 earlier tests + 7 provider-error tests (§3.8); the 3 real-key tests are opt-in (skipped without `TD_REAL_DB`). Previous full run (credit optimisation): 57 passed in 7.7 min. The run before that had **2 failures**: Frankfurter (ECB) answered "fetch failed" for a minute (02:46 UTC; reachable again right after), and the USD/INR test then left its instrument in the shared workspace so a mobile chart test failed too. That test now restores the instrument in `finally`; re-run of both files: 20/20 |
 | Twelve Data credits, Basic-plan simulator | `e2e/twelvedata-credits.spec.ts` (old vs new build) | ✅ duplicate burst 8 → **3** credits; 2-min session 8/min saturated + 104 refusals → **3–6/min, 0 refusals**; 429: 5 × 429 → **1**, then cooldown (§3.7) |
 | Twelve Data credits, **real key** | `e2e/twelvedata-real-key.spec.ts` (opt-in, isolated server, DB copy) | ✅ 36 duplicate requests → **3 credits**; 2.5-min session **15 credits** (≤ 6/min), **0 × 429**, gold 0 requests; 18 real credits in total |
 | Provider errors, real keys | `e2e/provider-errors-real.spec.ts` (opt-in, port 3226, DB copy deleted after) | ✅ Twelve Data Test: **connected, plan basic**; BTC/USDT Binance LIVE, EUR/USD Twelve Data LIVE, XAU/USD **Alpha Vantage** HISTORICAL (TD not used), XAU/USD 1h `UNSUPPORTED_TIMEFRAME` naming Alpha Vantage; **3** Twelve Data requests (api_usage, price, quote EUR/USD), **0** for gold (§3.8) |
@@ -273,6 +273,39 @@ Screenshots: `test-results/provider-errors/`. Real keys: see the summary table (
 request). The running `npm run dev` on port 3000 picked the fix up by hot reload: `/market/status` answers 200 and
 no `reading 'plan'` error was logged after the fix.
 
+### 3.9 BiQuote provider (2026-12-07)
+
+Unit tests (34 new):
+- `src/lib/providers/biquote.test.ts` (19): source selection with and without keys; candles on 1m/5m/15m/30m/1h/4h/1D
+  (newest-first → ascending, `tickVolume` as volume); 3m aggregated from 1m; one batched `/api/latest` for parallel
+  requests; closed / stale / unknown market state; malformed and duplicate bars; `to` paging; 429 cooldown from
+  `Retry-After`; 503; quotes; the connection test.
+- `src/lib/market/biquote.test.ts` (15): the interval subscribed per timeframe; tick parsing (MetaTrader `time`
+  rejected); open-bar updates by the tick's own UTC minute; new bar; out-of-order ticks; ReceiveCandle replace and
+  fill (native) and widen (aggregated); the LIVE / STALE / CLOSED / UNAVAILABLE rules.
+
+E2E `e2e/biquote.spec.ts` (7, desktop, port 3228, hermetic). REST is mocked in the server process; the SignalR hub is
+mocked in the browser with the real JSON hub protocol over a routed WebSocket.
+
+| Test | Checked |
+|---|---|
+| API | XAU and XAG on 1m, 5m, 15m, 30m, 1h, 4h, 1D, 3m, 2h, 1W: provider `biquote`, status live, ascending, valid OHLC, newest bar = current window; only BiQuote intervals requested. Live quotes for XAU, XAG, EURUSD, GBPUSD, USOIL, UKOIL |
+| Settings | Test connection ok without a key; provider `health.lastOkAt` set |
+| XAU/USD 1m | The REST history request comes before `Subscribe`; then `Subscribe(["XAUUSD"])` and `SubscribeCandles(["XAUUSD"], "1m")`, plus "● stream". Same-minute ticks set high, low and close (open and bar count unchanged). A next-minute tick opens a bar (+1). ReceiveCandle replaces the closed bar exactly (OHLC, tick volume 321). The EMA has a value on every bar, the drawing is kept, LIVE is shown, and the page was not reloaded |
+| XAG/USD, 7 native timeframes | The matching interval is subscribed (`1D` → `"1d"`), a tick moves the close and the badge shows LIVE; leaving a timeframe unsubscribes it; one hub connection throughout |
+| Reconnect | Hub drops the connection → "stream reconnecting…" → new connection re-subscribes both, and the browser refetches the chart history; ticks update the chart again; no reload. (A first version checked the upstream BiQuote request and failed once: a reconnect within 4 s of the first load is answered by the server's 4 s route cache, which is correct. The test now checks the browser's request) |
+| Market closed | API quote `closed`, `live: false`, no 24h change; candles end at the last quote. In the UI, every badge state from the first paint on was recorded: **never LIVE**, and it ends on CLOSED with "stream · market closed" |
+| Outage (HTTP 503) | Candles not live and the note names 503; quote `live: false`; `health.lastError` set |
+
+Real BiQuote (manual, isolated production server on port 3227, OANDA/TD/AV off, DB deleted afterwards):
+- Gold and silver on 1m…1W were live from BiQuote, ascending, with gaps only at market breaks (1m = 301 bars, 1D = 500).
+- Two 1m charts (XAU and XAG) in the browser: hub open, LIVE, ticks flowing. At 07:04 UTC the charts went from 301 to
+  302 bars without a reload, after two ReceiveCandle messages. The closed bars 07:00–07:03 matched BiQuote REST
+  exactly (OHLC and tickVolume).
+- EMAs recomputed live, RSI added, the drawing persisted.
+- Before the `withCredentials` fix the stream could not connect, and REST polling kept both charts updating meanwhile.
+- The connection test found USD/INR unreliable (it was then removed from BiQuote). All other symbols were carried.
+
 ## 4. Live provider verification (2026-12-01, this PC)
 
 | Provider | Result |
@@ -299,7 +332,10 @@ Re-check 2026-12-06 (invalid keys on purpose — see `FREE_API_RESEARCH.md` §1)
 
 ## 5. Not covered by automation
 
-- Real OANDA / Twelve Data / Alpha Vantage accounts (no keys supplied) — **NOT TESTED**. After adding a key: `npm run providers:check`.
+- Real OANDA / Alpha Vantage accounts (no keys supplied) — **NOT TESTED**. After adding a key: `npm run providers:check`.
+- The real BiQuote feed is verified by hand (§3.9), not in CI: the automated BiQuote tests use the REST and hub mocks.
+- A real market close on the BiQuote stream (weekend / gold's daily break) was not watched live; it is covered by the
+  mock (closed state) and unit tests.
 - Web Push delivery to a real notification centre (needs `npm run vapid` + permission prompt).
 - Physical phones/tablets (emulated only).
 - Gold / forex intraday EMA **values** on real data (no free key / OANDA account here; settings sync is tested).

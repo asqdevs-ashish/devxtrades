@@ -79,6 +79,7 @@ TWELVEDATA_API_KEY=yahan-aapki-key
 |---|---|---|---|---|
 | Binance / Coinbase / Kraken | Crypto live | — (zaroorat nahi) | — | — |
 | Frankfurter (ECB) | Forex daily | — (zaroorat nahi) | — | — |
+| **BiQuote** | Gold/silver/oil/forex **live** (broker CFD, 1m–1D, live stream) | — (zaroorat nahi, default ON) | — (`BIQUOTE_ENABLED=false` se band) | — |
 | **OANDA Practice** | Forex live + gold/oil CFDs | https://fxtrade.oanda.com/your_account/fxtrade/register/gate → My Account → My Services → Manage API Access | `OANDA_API_KEY` | ✅ **Haan** → `OANDA_ACCOUNT_ID` (jaise `101-001-1234567-001`), aur `OANDA_ENV=practice` |
 | **Twelve Data Basic** | Forex real-time (8 credits/min, 800/day — app khud bachata hai; gold/silver Basic pe nahi) | https://twelvedata.com/register → https://twelvedata.com/account/api-keys | `TWELVEDATA_API_KEY` | ❌ |
 | **Alpha Vantage** | Gold/silver/oil/gas/agri + forex end-of-day (25/day) | https://www.alphavantage.co/support/#api-key | `ALPHAVANTAGE_API_KEY` | ❌ |

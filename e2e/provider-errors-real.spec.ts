@@ -20,7 +20,9 @@ test.describe("provider errors — real keys (opt-in)", () => {
   let server: TdServer | null = null;
   test.beforeAll(async ({}, testInfo) => {
     if (!DB || testInfo.project.name === "mobile") return;
-    server = await startTdServer(3226, "provider-errors-real", { TD_MOCK_PASSTHROUGH: "1" }, { db: DB, freshDb: false });
+    // Checks the Twelve Data Basic / Alpha Vantage gold path: the keyless BiQuote source (which would serve gold
+    // first) is off here; BiQuote with real data is e2e/biquote-real.spec.ts.
+    server = await startTdServer(3226, "provider-errors-real", { TD_MOCK_PASSTHROUGH: "1", BIQUOTE_ENABLED: "false" }, { db: DB, freshDb: false });
   });
   test.afterAll(() => stopServer(server?.child));
   test.beforeEach(({}, testInfo) => {

@@ -9,7 +9,7 @@ import { GlobalEmaEditor } from "../chart/GlobalEmaEditor";
 import { toast } from "@/components/toast";
 import { useAppStore } from "@/store/useAppStore";
 import { flushStateSync, onSyncState, type SyncState } from "@/lib/client/serverStorage";
-import type { ProviderUsage } from "@/lib/client/api";
+import type { ProviderHealth, ProviderUsage } from "@/lib/client/api";
 import { LiveProviderUsage } from "@/components/ProviderUsage";
 
 interface ProviderState {
@@ -61,7 +61,7 @@ const SOURCE_LABEL: Record<ProviderState["credentialSource"], string> = {
   none: "Not configured",
 };
 
-type ProviderRow = ProviderCatalogEntry & { state?: ProviderState; usage?: ProviderUsage };
+type ProviderRow = ProviderCatalogEntry & { state?: ProviderState; usage?: ProviderUsage; health?: ProviderHealth };
 
 const SECTIONS: Array<{ id: ProviderSection; label: string; hint: string }> = [
   { id: "crypto", label: "Crypto providers", hint: "Public exchange APIs. No account or key required." },
@@ -380,6 +380,24 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
                   {row.usage.requestsToday} requests today
                   {row.usage.perDay ? ` of ${row.usage.perDay}` : ""}
                   {row.usage.rateLimitedToday ? ` · ${row.usage.rateLimitedToday} refused` : ""}
+                </dd>
+              </>
+            ) : null}
+            {row.health ? (
+              <>
+                <dt className="text-[var(--text-muted)]">Health</dt>
+                <dd className="num text-[var(--text-dim)]" data-testid={`provider-health-${row.id}`}>
+                  {row.health.lastOkAt ? `REST OK ${new Date(row.health.lastOkAt).toLocaleTimeString()}` : "No REST request yet"}
+                  {row.health.lastError && row.health.lastErrorAt && (!row.health.lastOkAt || row.health.lastErrorAt > row.health.lastOkAt) ? (
+                    <span style={{ color: "var(--warn)" }}>
+                      {" "}
+                      · last error {new Date(row.health.lastErrorAt).toLocaleTimeString()}: {row.health.lastError}
+                    </span>
+                  ) : null}
+                  {row.health.cooldownUntil && row.health.cooldownUntil > (row.health.lastErrorAt ?? 0) ? (
+                    <span style={{ color: "var(--warn)" }}> · paused until {new Date(row.health.cooldownUntil).toLocaleTimeString()}</span>
+                  ) : null}
+                  <span className="text-[var(--text-muted)]"> · live stream status is shown on each chart</span>
                 </dd>
               </>
             ) : null}

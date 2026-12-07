@@ -11,6 +11,8 @@ process.env.APP_ENCRYPTION_KEY = randomBytes(32).toString("base64");
 process.env.DEVXTRADES_DISABLE_WORKER = "true";
 process.env.TWELVEDATA_API_KEY = "unit-test-td-key";
 for (const k of ["OANDA_API_KEY", "OANDA_ACCOUNT_ID", "ALPHAVANTAGE_API_KEY", "TWELVEDATA_ENABLED"]) delete process.env[k];
+// Twelve Data's own commodity rules are tested without the keyless BiQuote source (biquote.test.ts covers that).
+process.env.BIQUOTE_ENABLED = "false";
 
 const { closeDb, getDb } = await import("@/server/db");
 const usage = await import("@/server/usage");

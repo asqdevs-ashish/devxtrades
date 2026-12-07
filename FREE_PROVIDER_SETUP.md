@@ -10,10 +10,12 @@
   public APIs hain — koi account nahi, koi key nahi. App kholte hi data aata hai.
 - **Forex daily chart bhi bina key ke** — Frankfurter (ECB reference rates). Din me ek baar ka official rate hai,
   isliye app isko **HISTORICAL** dikhata hai, kabhi LIVE nahi.
-- **Intraday forex (1m, 5m, 1h…)** ke liye ek key chahiye: **OANDA Practice** (token + account ID) ya
-  **Twelve Data Basic** (sirf key).
-- **Commodities (gold, oil…)**: free me exchange futures data kahin nahi milta. Options:
-  **OANDA Practice** CFD prices (live) ya **Alpha Vantage free key** (end-of-day, HISTORICAL).
+- **Gold, silver, oil aur forex LIVE bina key ke: BiQuote** (public MT5 broker quotes, 1m se 1D tak, live SignalR
+  stream). Kuch setup nahi — default ON hai. Yeh broker **CFD** price hai, exchange/futures price nahi.
+- **Intraday forex (1m, 5m, 1h…)** ke liye key wale options bhi hain: **OANDA Practice** (token + account ID) ya
+  **Twelve Data Basic** (sirf key). Key daali to forex unse aayega (BiQuote ke pehle).
+- **Commodities (gold, oil…)**: free me exchange futures data kahin nahi milta. Options: **BiQuote** (keyless, live
+  CFD), **OANDA Practice** CFD prices (live) ya **Alpha Vantage free key** (end-of-day, HISTORICAL).
 - **Economic calendar aur news: UNAVAILABLE.** Koi free API integrated nahi hai (Twelve Data ka calendar endpoint
   404 deta hai; Alpha Vantage news premium hai). Iske liye koi variable nahi hai — app saaf "unavailable" likhta hai.
 
@@ -36,6 +38,7 @@
 | Binance Spot / USDⓈ-M / COIN-M | `BINANCE_ENABLED`, `BINANCE_FUTURES_ENABLED`, `BINANCE_COINM_ENABLED` | ❌ | ✅ (khali = on) |
 | Coinbase / Kraken | `COINBASE_ENABLED`, `KRAKEN_ENABLED` | ❌ | ✅ |
 | Frankfurter (ECB) | `FRANKFURTER_ENABLED` | ❌ | ✅ |
+| BiQuote (public) | `BIQUOTE_ENABLED` | ❌ | ✅ (khali = on) |
 | OANDA Practice | `OANDA_API_KEY` + `OANDA_ACCOUNT_ID` (+ `OANDA_ENV=practice`, `OANDA_ENABLED`) | ✅ token **+ account ID** | ✅ agar OANDA use nahi karna |
 | Twelve Data Basic | `TWELVEDATA_API_KEY` (+ `TWELVEDATA_ENABLED`) | ✅ | ✅ |
 | Alpha Vantage | `ALPHAVANTAGE_API_KEY` (+ `ALPHAVANTAGE_ENABLED`) | ✅ | ✅ |
@@ -158,6 +161,22 @@ ke headers, cooldown, plan) — ya Settings → Twelve Data card kholo, ya `/sta
 
 ---
 
+## 4b. BiQuote (Gold/Silver/Oil/Forex live) — kuch nahi karna
+
+| | |
+|---|---|
+| Docs | https://biquote.io/docs/ |
+| Credentials | ❌ Koi key nahi, koi account nahi. Off karna ho to `BIQUOTE_ENABLED=false` ya Settings toggle |
+| Limits | 15 000 requests/min (app isse bahut kam use karta hai); 429 aaye to app `Retry-After` tak rukta hai |
+| Data | XAUUSD, XAGUSD, XPT/XPD, USOIL, UKOIL, XNGUSD, Copper/Aluminium/Zinc/Nickel/Lead, 19 forex pairs (USD/INR nahi). Timeframes 1m, 5m, 15m, 30m, 1h, 4h, 1D native; 3m/45m/2h/12h/1W unse banaye jaate hain |
+| Live? | ✅ Chart pehle REST history load karta hai, phir SignalR stream (`● stream` header me). Market band → **CLOSED**, 2 min tak tick nahi → **STALE** — kabhi jhooth-mooth LIVE nahi |
+| Volume | Tick volume (price updates per bar), traded volume nahi |
+
+Test: Settings → Data Providers → **BiQuote (public)** → **Test connection** (XAU/XAG/EUR quotes + saare symbols
+ki coverage check). Poori detail: `BIQUOTE_INTEGRATION_REPORT.md`.
+
+---
+
 ## 5. Frankfurter (ECB rates) — kuch nahi karna
 
 Keyless, koi quota nahi (sirf abuse pe rate-limit). Forex daily/weekly/monthly (INR samet ~30 currencies).
@@ -170,9 +189,11 @@ ECB rate roz ~16:00 CET pe aata hai. Intraday nahi — 1m/1h buttons disabled di
 | Instrument | Pehla source (agar configured) → fallback |
 |---|---|
 | Crypto (har exchange alag instrument) | Wahi exchange (Binance / Coinbase / Kraken) — kabhi mix nahi hota |
-| Forex pairs | OANDA → Twelve Data → Alpha Vantage (EOD) → Frankfurter (EOD, keyless) |
-| Gold / Silver | OANDA CFD → Alpha Vantage (EOD) → Twelve Data (sirf paid Grow+ plan, Test connection ke baad; Basic key se kabhi nahi) |
-| Platinum, Palladium, Copper CFD, WTI/Brent/NG CFD, Wheat/Corn/Soy/Sugar CFD | Sirf OANDA |
+| Forex pairs | OANDA → Twelve Data → BiQuote (keyless, live) → Alpha Vantage (EOD) → Frankfurter (EOD, keyless). USD/INR pe BiQuote nahi |
+| Gold / Silver | OANDA CFD → BiQuote (keyless, live CFD) → Alpha Vantage (EOD) → Twelve Data (sirf paid Grow+ plan, Test connection ke baad; Basic key se kabhi nahi) |
+| Platinum, Palladium, WTI/Brent/NG CFD | OANDA → BiQuote |
+| Copper/Aluminium/Zinc/Nickel/Lead (USD per tonne) | Sirf BiQuote |
+| Copper CFD (USD per lb), Wheat/Corn/Soy/Sugar CFD | Sirf OANDA |
 | WTI·EIA, Brent·EIA, NG·HenryHub, *·Global monthly | Sirf Alpha Vantage |
 | Heating Oil, Cocoa | **DATA NOT AVAILABLE FROM CONFIGURED FREE PROVIDERS** |
 
@@ -191,6 +212,8 @@ yellow banner me batata hai — chupke se switch nahi karta.
 | PROVIDER DISCONNECTED | Internet / provider tak connection nahi |
 | DISABLED | `X_ENABLED=false` ya Settings me off |
 | HISTORICAL | End-of-day source (ECB / Alpha Vantage) — live price nahi |
+| CLOSED | Market band hai (weekend / gold ka daily break) — last price dikh raha hai, live nahi |
+| STALE | Provider ne market open bataya par naya tick nahi aaya (BiQuote: 2 min) — price purana ho sakta hai |
 | "re-enter: encryption key changed" | `.env.local` ka `APP_ENCRYPTION_KEY` badal gaya — purani `.env.local` wapas lao ya keys dobara daalo |
 
 Licence: sab providers **personal use** ke liye. DEVXTRADES ke paas data aage bechne/dikhane (redistribution) ka koi

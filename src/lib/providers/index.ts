@@ -16,6 +16,7 @@ import { catalogEntry, PROVIDER_CATALOG, type ProviderKey } from "@/lib/provider
 import { getProviderConfig, isProviderReady, missingCredentials } from "@/server/credentials";
 import { usageSummary } from "@/server/usage";
 import { alphaVantage } from "./alphavantage";
+import { biquote, biquoteHealth } from "./biquote";
 import { binance } from "./binance";
 import { binanceCoinm, binanceFutures } from "./binanceFutures";
 import { coinbase } from "./coinbase";
@@ -35,6 +36,7 @@ export const ADAPTERS: Record<ProviderKey | "demo", MarketDataAdapter> = {
   twelvedata: twelveData,
   alphavantage: alphaVantage,
   frankfurter,
+  biquote,
   demo,
 };
 
@@ -74,6 +76,8 @@ export interface ProviderStatus {
   usage?: ReturnType<typeof usageSummary>;
   /** Twelve Data only: the plan recorded by the last connection test (Basic until tested). */
   plan?: ReturnType<typeof twelveDataPlan>;
+  /** BiQuote only: this server's last REST success / failure (the live stream's health is shown per chart). */
+  health?: ReturnType<typeof biquoteHealth>;
   /** Set when this provider's status could not be read; the other providers are still reported. */
   error?: string;
 }
@@ -117,6 +121,7 @@ export function providerStatuses(): ProviderStatus[] {
         assetClasses: plan && !plan.commodities ? a.capabilities.instruments.filter((c) => c !== "commodity") : a.capabilities.instruments,
         usage: usageSummary(entry.id),
         ...(plan ? { plan } : {}),
+        ...(entry.id === "biquote" ? { health: biquoteHealth() } : {}),
       };
     } catch (err) {
       const message = logOnce(`status of provider ${entry.id} could not be read`, err);
@@ -369,6 +374,7 @@ export function freshnessStatus(provider: string, exchangeTs: number | null, tim
 }
 
 function volumeNote(instrument: Instrument, provider: string): string | undefined {
+  if (provider === "biquote") return "Tick volume (BiQuote price updates per bar), not traded volume";
   if (instrument.assetClass === "forex" || (instrument.assetClass === "commodity" && provider === "oanda")) {
     return provider === "oanda" ? "Tick volume (OANDA price updates), not centralized traded volume" : "No traded volume (OTC reference rate)";
   }
@@ -458,13 +464,18 @@ async function seriesFor(params: SeriesParams): Promise<CandleSeries> {
 
   try {
     const res = await adapter.fetchCandles({ providerSymbol, timeframe, limit, endTime: params.endTime, priority: params.priority });
+    // A provider that reports its own market state (BiQuote: closed / stale) overrides the age-based check, which
+    // cannot tell a closed market's last daily bar from a live one.
     const status: FeedStatus = !res.candles.length
       ? "error"
       : res.degraded
         ? res.degraded.status
-        : freshnessStatus(adapter.provider, res.exchangeTs, timeframe);
+        : res.freshness
+          ? res.freshness.status
+          : freshnessStatus(adapter.provider, res.exchangeTs, timeframe);
     const notes: string[] = [];
     if (res.degraded) notes.push(`Not refreshed: ${res.degraded.message}`);
+    if (!res.degraded && res.freshness && res.candles.length) notes.push(res.freshness.message);
     if (!res.candles.length) notes.push("Provider returned no candles for this interval.");
     if (HISTORICAL_ONLY.has(adapter.provider)) notes.push(`${source.label ?? adapter.label}: end-of-day reference data, not a live price.`);
     if (res.fromCache && res.fetchedAt) notes.push(`Cached copy fetched ${new Date(res.fetchedAt).toISOString()} (saves free-tier quota).`);
@@ -556,7 +567,7 @@ async function quoteFor(instrumentId: string, mode: DataMode, preferred: string 
     const detailed = adapter.fetchQuoteCached
       ? await adapter.fetchQuoteCached(providerSymbol, instrument, { priority: opts.priority ?? "low" })
       : null;
-    const q = detailed ? detailed.quote : await adapter.fetchQuote(providerSymbol, instrument);
+    const { freshness, ...q } = detailed ? detailed.quote : await adapter.fetchQuote(providerSymbol, instrument);
     const historical = HISTORICAL_ONLY.has(adapter.provider);
     const notes: string[] = [];
     if (detailed?.degraded) {
@@ -564,13 +575,16 @@ async function quoteFor(instrumentId: string, mode: DataMode, preferred: string 
     } else if (detailed?.fromCache) {
       notes.push(`Quote fetched ${new Date(detailed.fetchedAt).toISOString()} (shared cache, saves API credits).`);
     }
+    if (freshness && !detailed?.degraded) notes.push(freshness.message);
     const status: FeedStatus = detailed?.degraded
       ? detailed.degraded.status
       : historical
         ? "historical"
-        : q.exchangeTs && Date.now() - q.exchangeTs > 300_000
-          ? "stale"
-          : "live";
+        : freshness
+          ? freshness.status
+          : q.exchangeTs && Date.now() - q.exchangeTs > 300_000
+            ? "stale"
+            : "live";
     return {
       ...q,
       instrumentId,
@@ -579,7 +593,7 @@ async function quoteFor(instrumentId: string, mode: DataMode, preferred: string 
       exchange: instrument.exchange,
       receivedAt: detailed ? detailed.fetchedAt : Date.now(),
       status,
-      live: !historical && !detailed?.degraded,
+      live: !historical && !detailed?.degraded && !freshness,
       note: notes.length ? notes.join(" ") : undefined,
       sourceKind: source.kind,
       sourceLabel: source.label,

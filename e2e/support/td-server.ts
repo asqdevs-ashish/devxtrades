@@ -46,7 +46,7 @@ export async function startTdServer(
   port: number,
   name: string,
   env: Record<string, string>,
-  opts: { db?: string; freshDb?: boolean } = {},
+  opts: { db?: string; freshDb?: boolean; /** Extra test-only preloads, e.g. e2e/support/biquote-mock.mjs. */ imports?: string[] } = {},
 ): Promise<TdServer> {
   mkdirSync("data/e2e", { recursive: true });
   const db = opts.db ?? `data/e2e/${name}.db`;
@@ -60,7 +60,7 @@ export async function startTdServer(
     env: {
       ...process.env,
       NODE_ENV: "production",
-      NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${MOCK}`.trim(),
+      NODE_OPTIONS: [process.env.NODE_OPTIONS ?? "", `--import=${MOCK}`, ...(opts.imports ?? []).map((p) => `--import=${pathToFileURL(path.resolve(p)).href}`)].join(" ").trim(),
       TD_MOCK_LOG: path.resolve(logFile),
       SQLITE_DATABASE_PATH: db,
       DEVXTRADES_DISABLE_WORKER: "true",

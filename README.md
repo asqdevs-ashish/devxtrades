@@ -99,8 +99,12 @@ or simply `.\devxtrades.ps1` (installs, builds once, starts, opens the browser).
   size in units/lots, pips, est. P/L). Magnet (OHLC snap), lock/hide all, object tree, per-object
   lock/hide/duplicate/delete, **undo/redo (Ctrl+Z / Ctrl+Y)**, saved to SQLite.
 - **Markets**: 20 forex pairs (incl. USD/INR), 59 crypto instruments (Binance spot, USDⓈ-M and COIN-M perpetuals
-  with funding + open interest, Coinbase, Kraken — never merged), 23 commodity instruments (spot, CFD and
+  with funding + open interest, Coinbase, Kraken — never merged), 28 commodity instruments (spot, CFD and
   reference series kept separate; no futures contracts because no free licensed feed exists).
+- **Live gold, silver, oil and forex without any key**: BiQuote (public MT5 broker CFD feed). History loads over
+  REST, then a SignalR stream moves the open bar tick by tick and replaces each closed 1m…1D bar with BiQuote's own.
+  It reconnects automatically. The badge says CLOSED / STALE instead of LIVE when the market is closed or ticks stop
+  ([BIQUOTE_INTEGRATION_REPORT.md](./BIQUOTE_INTEGRATION_REPORT.md)).
 - **Settings → Data Providers**: provider cards grouped Crypto / Forex / Commodity with free/paid classification,
   configuration source (**Configured through .env.local** / Encrypted app settings / Public API · no key),
   masked key inputs, environment, Test connection (works on unsaved values), Save, Remove saved key (with
@@ -128,6 +132,7 @@ or simply `.\devxtrades.ps1` (installs, builds once, starts, opens the browser).
 | [`FINAL_POLISH_REPORT.md`](./FINAL_POLISH_REPORT.md) | Hinglish: chart-interaction polish, tests, before/after screenshots |
 | [`GLOBAL_EMA_REPORT.md`](./GLOBAL_EMA_REPORT.md) | Hinglish: global EMA profile, sync, migration rule, tests |
 | [`REFRESH_TO_LIVE_REPORT.md`](./REFRESH_TO_LIVE_REPORT.md) | Hinglish: Refresh chart → live, Go to real-time, disconnected feed |
+| [`BIQUOTE_INTEGRATION_REPORT.md`](./BIQUOTE_INTEGRATION_REPORT.md) | BiQuote: verified API behaviour, symbols, live stream design, status rules, tests |
 | [`KNOWN_LIMITATIONS.md`](./KNOWN_LIMITATIONS.md) | Everything that is not available or not done |
 
 ## Requirements

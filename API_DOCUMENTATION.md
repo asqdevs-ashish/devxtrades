@@ -14,11 +14,12 @@ requests (`403 CROSS_SITE`). Single-user local API — no authentication; do not
 | `GET /market/quote` | `instruments` (comma list ≤ 40) or `instrument`, `mode`, `provider` (single instrument only) | `{ quotes: Quote[] }` incl. bid/ask, 24h stats, funding/OI for perpetuals |
 | `GET /market/depth` | `instrument`, `limit` | order book (Binance / OANDA) |
 | `GET /market/status` | — | providers (configured, missing, realtime, timeframes, usage, `plan` for Twelve Data — `{ plan, source: test|default|invalid, checkedAt, commodities, note? }`; a provider whose state cannot be read carries `error` and the others are still listed), sessions, database path, alert worker, Web Push. `usage`: `usedThisMinute`, `perMinute`, `requestsToday`, `perDay`, `rateLimitedToday`, `cooldownUntil`/`cooldownReason` (after a 429), `upstream` (last `api-credits-used`/`api-credits-left` and whether it is from the current minute), `upstreamDaily` (from the last connection test), `headroom` |
-| `GET /market/sources` | — | live probes per provider |
+| `GET /market/sources` | `instrument`, `timeframe`, `provider` (optional preferred source, e.g. `biquote`) | provenance of a 5-bar probe: provider, symbol, timestamps, status, last candle (used by the Status page) |
 | `GET /calendar` | `from`, `to` | Always `{ status: "unavailable", events: [], note }` — no free calendar API is integrated (no events are invented) |
 
-`status` values: `live`, `delayed`, `historical`, `stale`, `demo`, `not_configured`, `unavailable`, `rate_limited`,
-`disconnected`, `error`.
+`status` values: `live`, `delayed`, `historical`, `stale`, `closed`, `demo`, `not_configured`, `unavailable`, `rate_limited`,
+`disconnected`, `error`. `closed` / `stale` can also come from the provider's own market state (BiQuote `marketState`,
+`stale`, quote age > 5 min): such a quote has `live: false` and no 24h change.
 
 Quotes and candle series without data also carry **`errorCode`** (the `note` explains it in words):
 
@@ -45,13 +46,16 @@ error is returned unchanged (empty candles, `price: NaN`). A failed or refused r
 
 | Method & path | Body | Notes |
 |---|---|---|
-| `GET /settings/providers` | — | `encryptionKey` health (`present`, `format`, `storedCount`, `decryptsStored`, `message` — never the key) + catalogue + `state` + `usage`. `state`: `enabled`, `enabledSource` (`env`|`settings`|`default`), `enabledVar`, `environment`, `environmentSource`, `environmentVar`, `configured`, `missing`, `credentialSource` (`env`|`settings`|`public`|`none`), `fieldSources`, `envVars` (variable names), `shadowed` (Settings copies overridden by `.env.local`), `envIssues`, `storedFields` (masked hints of the **Settings** copies only), `lastTestAt/Ok/Message/Status`, `lastSuccessAt`. **Never returns secrets or `.env.local` values.** |
+| `GET /settings/providers` | — | `encryptionKey` health (`present`, `format`, `storedCount`, `decryptsStored`, `message` — never the key) + catalogue + `state` + `usage`. `state`: `enabled`, `enabledSource` (`env`|`settings`|`default`), `enabledVar`, `environment`, `environmentSource`, `environmentVar`, `configured`, `missing`, `credentialSource` (`env`|`settings`|`public`|`none`), `fieldSources`, `envVars` (variable names), `shadowed` (Settings copies overridden by `.env.local`), `envIssues`, `storedFields` (masked hints of the **Settings** copies only), `lastTestAt/Ok/Message/Status`, `lastSuccessAt`. BiQuote also has `health` (`lastOkAt`, `lastErrorAt`, `lastError`, `consecutiveFailures`, `cooldownUntil`). **Never returns secrets or `.env.local` values.** |
 | `PUT /settings/providers/{id}` | `{ enabled?, environment?, credentials?: { field: value } }` | Empty fields keep the stored value. Encrypted at rest. |
 | `DELETE /settings/providers/{id}` | — | Removes the Settings config, the **encrypted** credentials and cached candles. Values in `.env.local` are not affected |
 | `POST /settings/providers/{id}/test` | optional `{ credentials, environment }` | Real network test (the same one `npm run providers:check` calls); with a body it tests the typed values **without saving**. Returns `{ ok, status, message, details, testedUnsavedValues, latencyMs, testedAt, state, usage }`; `status` ∈ `connected`, `not_configured`, `auth_failed`, `rate_limited`, `data_unavailable`, `disconnected`. The message never contains a key |
 
 Provider ids: `binance`, `binance-futures`, `binance-coinm`, `coinbase`, `kraken`, `oanda`, `twelvedata`,
-`alphavantage`, `frankfurter`.
+`alphavantage`, `biquote`, `frankfurter`.
+
+BiQuote's live stream does not go through this API: the browser connects to `https://biquote.io/hubs/tick` (SignalR)
+itself. See BIQUOTE_INTEGRATION_REPORT.md.
 
 ## Workspace & data
 

@@ -8,6 +8,8 @@ import { BinanceStream, type StreamState } from "@/lib/client/binanceStream";
 import { useNow } from "@/hooks/useQuotes";
 import { LiveBucketAggregator } from "@/lib/market/liveAggregator";
 import { candlePollMs, isMetered, pageHidden, quotePollMs } from "@/lib/market/polling";
+import { applyClosedCandle, applyTick, biquoteFeedStatus, biquoteLiveFor, closedCandle, tickPoint, type BiquoteStreamTick } from "@/lib/market/biquote";
+import { reconnectBiquote, subscribeBiquote, type BiquoteHubState } from "@/lib/client/biquoteHub";
 
 export interface RefreshResult {
   ok: boolean;
@@ -30,6 +32,10 @@ export interface SeriesState {
   error: string | null;
   stream: StreamState | null;
   status: FeedStatus;
+  /** Why `status` differs from the REST answer (BiQuote stream: market closed, no tick for 2 min …), else null. */
+  statusNote: string | null;
+  /** BiQuote charts: live stream details (subscription state from the hub, time of the last real tick). */
+  live: { provider: "biquote"; subscription: string | null; lastTickAt: number | null } | null;
   lastUpdate: number | null;
   syntheticNote: string | null;
   /** Fire-and-forget refetch (kept for older callers). */
@@ -44,6 +50,8 @@ export interface SeriesState {
 const MAX_CANDLES = 8000;
 /** Live ticks are applied at most this often: indicators are recomputed once per batch, not once per trade. */
 const TICK_BATCH_MS = 120;
+/** While the BiQuote stream is connected, REST is only a reconciliation (gaps, drift) this often. */
+const BIQUOTE_RECONCILE_MS = 300_000;
 
 function mergeCandle(candles: Candle[], update: Candle): Candle[] {
   const last = candles[candles.length - 1];
@@ -111,6 +119,11 @@ export function useMarketSeries(
    */
   const [failedAt, setFailedAt] = useState<number | null>(null);
   const [failedUnreachable, setFailedUnreachable] = useState(true);
+  /** BiQuote stream: ReceiveSubscriptionState for this symbol (open / closed / unknown) and the last real tick. */
+  const [bqSubscription, setBqSubscription] = useState<string | null>(null);
+  const [bqLastTickAt, setBqLastTickAt] = useState<number | null>(null);
+  const seriesRef = useRef<CandleSeries | null>(null);
+  const bqStreamingRef = useRef(false);
   const lastMessageRef = useRef<number>(0);
   const keyRef = useRef(key);
   const historyRef = useRef<{ key: string; before: number } | null>(null);
@@ -127,6 +140,9 @@ export function useMarketSeries(
     setError(null);
     setHasMoreHistory(true);
     setFailedAt(null);
+    setStream(null);
+    setBqSubscription(null);
+    setBqLastTickAt(null);
   }
   const quoteKey = `${instrumentId}|${mode}|${provider ?? "auto"}`;
   const [seenQuoteKey, setSeenQuoteKey] = useState(quoteKey);
@@ -141,11 +157,25 @@ export function useMarketSeries(
   useEffect(() => {
     streamRef.current = stream;
   }, [stream]);
+  useEffect(() => {
+    seriesRef.current = series;
+  }, [series]);
 
   const descriptor = useMemo(
     () => (mode === "live" ? liveStreamFor(instrumentId, timeframe) : null),
     [instrumentId, timeframe, mode],
   );
+  // BiQuote streams only once the REST history of THIS key is on screen and BiQuote is the provider actually serving
+  // it (the user may have picked another source, or BiQuote may not serve this timeframe).
+  const bqSymbol =
+    mode === "live" && dataKey === key && series && !series.noSource && series.provider === "biquote" && series.candles.length > 0
+      ? series.providerSymbol
+      : null;
+  const bqDesc = useMemo(() => (bqSymbol ? biquoteLiveFor(bqSymbol, timeframe) : null), [bqSymbol, timeframe]);
+  const bqStreaming = bqDesc !== null && stream?.status === "open";
+  useEffect(() => {
+    bqStreamingRef.current = bqStreaming;
+  }, [bqStreaming]);
 
   const applySeries = useCallback((data: CandleSeries, forKey: string, replace: boolean) => {
     if (keyRef.current !== forKey) return;
@@ -199,6 +229,8 @@ export function useMarketSeries(
     };
     const tick = () => {
       if (isMetered(quoteProvider) && pageHidden()) return schedule();
+      // The BiQuote stream already updates the quote with every tick.
+      if (bqStreamingRef.current) return schedule();
       fetchQuotes([instrumentId], mode, controller.signal, provider)
         .then((quotes) => {
           if (cancelled || !quotes[0]) return;
@@ -289,20 +321,115 @@ export function useMarketSeries(
     };
   }, [descriptor, streamToken]);
 
+  // BiQuote live stream (SignalR, shared connection): starts after the REST history, ticks build the open bar of the
+  // chart timeframe, ReceiveCandle replaces each closed bar with BiQuote's own. After a reconnect the gap is refetched.
+  useEffect(() => {
+    if (!bqDesc) return;
+    const forKey = keyRef.current;
+    // Ticks older than the REST snapshot are already in its bars (the seed tick after Subscribe usually is).
+    const floor = seriesRef.current?.exchangeTs ?? 0;
+    let newestTickTs = floor;
+    type LiveEvent = { kind: "tick"; point: { price: number; ts: number }; newest: number } | { kind: "candle"; bar: Candle };
+    let pending: LiveEvent[] = [];
+    let quoteTick: { tick: BiquoteStreamTick; seed: boolean; price: number; ts: number } | null = null;
+    let liveTickAt: number | null = null;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flush = () => {
+      flushTimer = null;
+      if (keyRef.current !== forKey) {
+        pending = [];
+        quoteTick = null;
+        return;
+      }
+      const batch = pending;
+      pending = [];
+      if (batch.length) {
+        setCandles((prev) => {
+          if (!prev.length) return prev;
+          let next = prev;
+          for (const ev of batch) next = ev.kind === "tick" ? applyTick(next, ev.point, bqDesc.bucketSeconds, ev.newest) : applyClosedCandle(next, ev.bar, bqDesc);
+          return next.length > MAX_CANDLES ? next.slice(next.length - MAX_CANDLES) : next;
+        });
+        setLastUpdate(Date.now());
+      }
+      if (quoteTick) {
+        const { tick, seed, price, ts } = quoteTick;
+        quoteTick = null;
+        setQuote((prev) =>
+          prev
+            ? {
+                ...prev,
+                price,
+                bid: typeof tick.bid === "number" ? tick.bid : prev.bid,
+                ask: typeof tick.ask === "number" ? tick.ask : prev.ask,
+                high24h: typeof tick.high === "number" ? tick.high : prev.high24h,
+                low24h: typeof tick.low === "number" ? tick.low : prev.low24h,
+                changePct24h: !seed && typeof tick.dayDiffPercent === "number" ? tick.dayDiffPercent : prev.changePct24h,
+                exchangeTs: ts,
+                receivedAt: Date.now(),
+                // A seed tick is the last known quote: it does not make a closed / stale quote live.
+                ...(seed ? {} : { status: "live" as const, live: true, note: undefined }),
+              }
+            : prev,
+        );
+      }
+      if (liveTickAt) setBqLastTickAt(liveTickAt);
+    };
+    const schedule = () => {
+      if (!flushTimer) flushTimer = setTimeout(flush, TICK_BATCH_MS);
+    };
+    const unsubscribe = subscribeBiquote({
+      symbol: bqDesc.symbol,
+      candleInterval: bqDesc.baseInterval,
+      onTick: (tick, { seed }) => {
+        const point = tickPoint(tick);
+        if (!point) return;
+        if (!seed) liveTickAt = Date.now();
+        quoteTick = { tick, seed, ...point };
+        if (point.ts >= floor) {
+          pending.push({ kind: "tick", point, newest: newestTickTs });
+          newestTickTs = Math.max(newestTickTs, point.ts);
+        }
+        schedule();
+      },
+      onCandle: (candle) => {
+        const bar = closedCandle(candle);
+        if (!bar) return;
+        pending.push({ kind: "candle", bar });
+        schedule();
+      },
+      onSubscription: (state) => setBqSubscription(state.state),
+      onConnection: (state) => setStream(state),
+      onResubscribed: () => {
+        fetchCandles({ instrumentId, timeframe, limit: 500, mode, provider })
+          .then((data) => applySeries(data, forKey, false))
+          .catch(() => undefined);
+      },
+    });
+    return () => {
+      if (flushTimer) clearTimeout(flushTimer);
+      unsubscribe();
+    };
+  }, [bqDesc, instrumentId, timeframe, mode, provider, applySeries]);
+
   // Periodic refresh for providers without a browser-side stream: every 30 s, or once a minute (and not while the tab
-  // is hidden) for credit-metered providers, whose server cache holds a bar for slightly less than that.
+  // is hidden) for credit-metered providers, whose server cache holds a bar for slightly less than that. A BiQuote
+  // chart is polled like this whenever its stream is not connected, and reconciled every 5 min while it is.
   const seriesProvider = series?.provider ?? null;
   useEffect(() => {
     if (mode === "demo" || descriptor) return;
     const forKey = key;
-    const interval = setInterval(() => {
-      if (isMetered(seriesProvider) && pageHidden()) return;
-      fetchCandles({ instrumentId, timeframe, limit: 500, mode, provider })
-        .then((data) => applySeries(data, forKey, false))
-        .catch(() => undefined);
-    }, candlePollMs(seriesProvider));
+    const interval = setInterval(
+      () => {
+        if (isMetered(seriesProvider) && pageHidden()) return;
+        fetchCandles({ instrumentId, timeframe, limit: 500, mode, provider })
+          .then((data) => applySeries(data, forKey, false))
+          .catch(() => undefined);
+      },
+      bqStreaming ? BIQUOTE_RECONCILE_MS : candlePollMs(seriesProvider),
+    );
     return () => clearInterval(interval);
-  }, [instrumentId, timeframe, mode, descriptor, provider, key, applySeries, seriesProvider]);
+  }, [instrumentId, timeframe, mode, descriptor, provider, key, applySeries, seriesProvider, bqStreaming]);
 
   const refresh = useCallback(async (): Promise<RefreshResult> => {
     const forKey = keyRef.current;
@@ -316,6 +443,7 @@ export function useMarketSeries(
       // Reconnect a dropped / stalled live stream.
       const st = streamRef.current?.status;
       if (descriptor && st !== "open") setStreamToken((n) => n + 1);
+      if (bqDesc && st !== "open") reconnectBiquote();
       const failed = ["not_configured", "unavailable", "error", "rate_limited", "disconnected"].includes(data.status);
       return { ok: !failed, bars: data.candles.length, provider: data.provider ?? null, status: data.status, error: failed ? data.note ?? data.status : null };
     } catch (err) {
@@ -326,11 +454,12 @@ export function useMarketSeries(
       setFailedAt(Date.now());
       setFailedUnreachable(unreachable);
       if (descriptor && streamRef.current?.status !== "open") setStreamToken((n) => n + 1);
+      if (bqDesc && streamRef.current?.status !== "open") reconnectBiquote();
       return { ok: false, bars: 0, provider: null, status: unreachable ? "disconnected" : "error", error: message };
     } finally {
       setRefreshing(false);
     }
-  }, [instrumentId, timeframe, mode, provider, descriptor, pullQuote, applySeries]);
+  }, [instrumentId, timeframe, mode, provider, descriptor, bqDesc, pullQuote, applySeries]);
 
   const reload = useCallback(() => {
     void refresh();
@@ -366,7 +495,7 @@ export function useMarketSeries(
   const stale = lastUpdate !== null && now - lastUpdate > 120_000;
   // A failed refresh with nothing received since (neither REST nor stream) means the feed is down right now.
   const down = failedAt !== null && (lastUpdate === null || lastUpdate <= failedAt);
-  const status: FeedStatus = down
+  const baseStatus: FeedStatus = down
     ? failedUnreachable
       ? "disconnected"
       : "error"
@@ -375,6 +504,29 @@ export function useMarketSeries(
       : stale
         ? "stale"
         : series?.status ?? "connecting";
+  // BiQuote: while the stream is connected it decides (LIVE only with real ticks arriving; MARKET CLOSED / STALE
+  // otherwise). Disconnected → the REST answer (BiQuote's own market state) applies and REST polling takes over.
+  const bqFeed =
+    bqDesc && !down && series && !passthrough.includes(series.status)
+      ? biquoteFeedStatus({
+          connection: stream?.status ?? null,
+          subscription: bqSubscription,
+          lastTickAt: bqLastTickAt,
+          subscribedAt: (stream as BiquoteHubState | null)?.subscribedAt ?? null,
+          now: Math.max(now, bqLastTickAt ?? 0),
+          rest: { status: series.status, at: series.receivedAt },
+        })
+      : null;
+  const status: FeedStatus = bqFeed ? bqFeed.status : baseStatus;
+  // No tick for 2 min although the hub said "open": ask REST right away whether the market has closed meanwhile.
+  const bqStale = bqFeed?.status === "stale";
+  useEffect(() => {
+    if (!bqStale) return;
+    const forKey = keyRef.current;
+    fetchCandles({ instrumentId, timeframe, limit: 500, mode, provider })
+      .then((data) => applySeries(data, forKey, false))
+      .catch(() => undefined);
+  }, [bqStale, instrumentId, timeframe, mode, provider, applySeries]);
   const loading = !series && !error;
 
   return {
@@ -387,8 +539,10 @@ export function useMarketSeries(
     loadingHistory,
     hasMoreHistory,
     error,
-    stream: descriptor ? stream : null,
+    stream: descriptor || bqDesc ? stream : null,
     status,
+    statusNote: bqFeed && bqFeed.status !== "live" ? bqFeed.note : null,
+    live: bqDesc ? { provider: "biquote", subscription: bqSubscription, lastTickAt: bqLastTickAt } : null,
     lastUpdate,
     syntheticNote: series?.note ?? null,
     reload,

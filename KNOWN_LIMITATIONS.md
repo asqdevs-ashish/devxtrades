@@ -8,17 +8,18 @@ feature that is not implemented in this build. Nothing below is presented as wor
 | Area | Limitation |
 |---|---|
 | Commodity **futures** (COMEX/NYMEX/ICE/CBOT) | No free licensed feed exists → no futures contracts, no expiry/rollover/OI for commodities. Spot, CFD and reference series are offered instead and labelled. |
-| Real-time gold/silver/oil/gas/agri | Only via **OANDA practice CFDs** (if OANDA serves your country/division). Without OANDA: Alpha Vantage end-of-day (HISTORICAL). |
+| Real-time gold/silver/oil/gas/agri | Gold, silver, platinum, palladium, WTI/Brent/natural gas and base metals: **BiQuote** (keyless, live broker CFD) or **OANDA practice CFDs** (if OANDA serves your country/division). Agriculture: OANDA only. Without both: Alpha Vantage end-of-day (HISTORICAL). |
 | Twelve Data Basic | Commodities market data is **not** on the free plan, so gold/silver are never requested with a Basic key (a paid Grow+ plan is used only after Settings → Test connection reported it). They then show **UNAVAILABLE** (`PROVIDER_NOT_SUPPORTED`) with the providers that can serve them (OANDA practice, or Alpha Vantage end-of-day). An unknown or unreadable recorded plan is treated as Basic. 8 credits/min and 800/day: the app shares one request per symbol, caches candles for just under one bar and quotes for 50 s, polls TD quotes once a minute, keeps 2 credits/min for opening charts and stops until the reset after a 429. With many TD symbols open (e.g. the Markets page's whole forex list) quotes refresh in turns and show **DELAYED** in between. A key shared with another app splits the same 8/min: the app reads `api-credits-left` and stops when the provider says 0, but the other app's requests still use credits. WebSocket is an 8-symbol trial and is not used. |
 | Alpha Vantage free | 25 requests/day; FX intraday is premium; energy/agri series are single daily or monthly values (no OHLC, no volume). |
 | Frankfurter (ECB) | One fixing per business day; no bid/ask, no intraday. |
 | Heating oil, cocoa | DATA NOT AVAILABLE FROM CONFIGURED FREE PROVIDERS. |
-| Platinum, palladium | OANDA CFDs only. |
+| Platinum, palladium | OANDA or BiQuote CFDs. |
+| BiQuote | Public MT5 **broker CFD** quotes from one feed, not exchange or futures prices. There is no key and no SLA, so availability depends on BiQuote. Volume is **tick volume**. History is limited to BiQuote's rolling windows (300×1m ≈ 5 h, 288×5m, 192×15m/30m, 168×1h, 180×4h, 500×1d). The live hub needs WebSockets to biquote.io: behind a proxy or firewall that blocks them, charts poll REST every 30 s and show "stream connecting…". USD/INR is not taken from BiQuote (unreliable `hasData`, ~1.5 % spread). Base-metal units (USD per tonne) are inferred, because BiQuote does not state them. |
 | OANDA eligibility | Depends on country of residence; India eligibility could not be verified from official pages. Not bypassed. |
 | Provider keys verified? | **Twelve Data: tested with the real key saved in Settings** (2026-12-07, Basic plan, see TESTING_REPORT §3.7). OANDA and Alpha Vantage are **NOT TESTED with a real key/account** (none was supplied). What *was* verified live (2026-12-06): each provider's rejection of a fake key reaches the app as AUTHENTICATION FAILED (Twelve Data HTTP 401, OANDA practice HTTP 401), through `.env.local` and through Settings. Run `npm run providers:check` after adding your key. |
 | Alpha Vantage keys | The free endpoints return data for **any** non-empty key (live test 2026-12-06), so no free call can prove a key is genuine. Test reports CONNECTED with "key cannot be verified"; a mistyped key only shows up as a different daily quota. |
 | Coinbase / Kraken | REST polling (≈10 s), not WebSocket streaming in this build (both offer public WebSockets; not integrated). |
-| FX volume | Tick volume (OANDA) or none; labelled — never shown as centralised volume. |
+| FX volume | Tick volume (OANDA, BiQuote) or none; labelled — never shown as centralised volume. |
 | Volume profile | Visible-range profile only; needs real volume (hidden for reference series). No fixed-range or session profile. |
 | Redistribution | Personal use only. No provider licence permits public redistribution on the free tiers. |
 | Binance access | Works from this PC (2026-12-01). Binance is geo-blocked in some countries. |

@@ -10,7 +10,8 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const instrument = searchParams.get("instrument") ?? "crypto:binance:BTCUSDT";
   const timeframe = searchParams.get("timeframe") ?? "1h";
-  const series = await fetchSeries({ instrumentId: instrument, timeframe, limit: 5, mode: defaultDataMode() });
+  const provider = searchParams.get("provider");
+  const series = await fetchSeries({ instrumentId: instrument, timeframe, limit: 5, mode: defaultDataMode(), provider });
   return ok({
     instrumentId: series.instrumentId,
     provider: series.provider,

@@ -42,7 +42,8 @@ test.describe("Twelve Data — real key, real credits (opt-in)", () => {
 
   test.beforeAll(async ({}, testInfo) => {
     if (!DB || testInfo.project.name === "mobile") return;
-    server = await startTdServer(3222, "td-real-key", { TD_MOCK_PASSTHROUGH: "1" }, { db: DB, freshDb: false });
+    // Twelve Data credit measurement: BiQuote (keyless, would serve gold and could be preferred) is off here.
+    server = await startTdServer(3222, "td-real-key", { TD_MOCK_PASSTHROUGH: "1", BIQUOTE_ENABLED: "false" }, { db: DB, freshDb: false });
   });
   test.afterAll(() => stopServer(server?.child));
   test.beforeEach(({}, testInfo) => {

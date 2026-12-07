@@ -13,12 +13,34 @@ import type { AssetClass, Instrument, InstrumentSource } from "./types";
  * - No exchange futures contracts are listed: no free, licensed futures feed was found (see FREE_API_RESEARCH.md).
  */
 
-function fxSources(pair: string, opts: { oanda?: boolean; frankfurter?: boolean }): InstrumentSource[] {
+/** Providers that need no key: an instrument with one of them as a source works without any configuration. */
+const KEYLESS_PROVIDERS: ReadonlySet<string> = new Set(["binance", "binance-futures", "binance-coinm", "coinbase", "kraken", "frankfurter", "biquote"]);
+
+function isKeyless(sources: InstrumentSource[]): boolean {
+  return sources.some((s) => KEYLESS_PROVIDERS.has(s.provider));
+}
+
+/**
+ * BiQuote (public, no key): MetaTrader 5 broker quotes. Symbols verified against /api/symbols?quotedWithinDays=7 and
+ * /api/active on 2026-12-07 (all listed here were quoting). Order in an instrument's sources = automatic preference:
+ * a provider the user configured with a key (OANDA, Twelve Data) stays first; BiQuote comes before end-of-day sources.
+ */
+function bq(symbol: string, kind: "spot" | "cfd"): InstrumentSource {
+  return {
+    provider: "biquote",
+    symbol,
+    kind,
+    label: kind === "cfd" ? "BiQuote broker CFD (MT5 feed, live stream)" : "BiQuote broker quote (MT5 feed, live stream)",
+  };
+}
+
+function fxSources(pair: string, opts: { oanda?: boolean; frankfurter?: boolean; biquote?: boolean }): InstrumentSource[] {
   const s: InstrumentSource[] = [];
   if (opts.oanda !== false) {
     s.push({ provider: "oanda", symbol: pair.replace("/", "_"), kind: "spot", label: "OANDA broker quote (bid/ask)" });
   }
   s.push({ provider: "twelvedata", symbol: pair, kind: "reference", label: "Twelve Data FX rate" });
+  if (opts.biquote !== false) s.push(bq(pair.replace("/", ""), "spot"));
   s.push({ provider: "alphavantage", symbol: `FX:${pair}`, kind: "reference", label: "Alpha Vantage FX (end of day)" });
   if (opts.frankfurter !== false) {
     s.push({ provider: "frankfurter", symbol: pair, kind: "reference", label: "ECB reference rate (daily fixing)" });
@@ -32,9 +54,10 @@ function fx(
   category: "major" | "minor" | "exotic",
   precision: number,
   pipSize: number,
-  opts: { oanda?: boolean; frankfurter?: boolean } = {},
+  opts: { oanda?: boolean; frankfurter?: boolean; biquote?: boolean } = {},
 ): Instrument {
   const [base, quote] = symbol.split("/");
+  const sources = fxSources(symbol, opts);
   return {
     id: `forex:${symbol.replace("/", "_")}`,
     symbol,
@@ -48,10 +71,10 @@ function fx(
     pipSize,
     contractSize: 100_000,
     category,
-    sources: fxSources(symbol, opts),
-    keyless: opts.frankfurter !== false,
+    sources,
+    keyless: isKeyless(sources),
     note:
-      "OTC market with no central exchange. OANDA = broker bid/ask; Twelve Data = aggregated rate; ECB = one daily fixing. FX volume is provider tick volume, not traded volume.",
+      "OTC market with no central exchange. OANDA / BiQuote = broker bid/ask; Twelve Data = aggregated rate; ECB = one daily fixing. FX volume is provider tick volume, not traded volume.",
   };
 }
 
@@ -119,7 +142,7 @@ function commodity(
     contractSize: 1,
     category,
     sources,
-    keyless: false,
+    keyless: isKeyless(sources),
     note,
   };
 }
@@ -148,7 +171,9 @@ export const FOREX_INSTRUMENTS: Instrument[] = [
   fx("USD/ZAR", "US Dollar / South African Rand", "exotic", 5, 0.0001),
   fx("USD/MXN", "US Dollar / Mexican Peso", "exotic", 5, 0.0001),
   fx("USD/SGD", "US Dollar / Singapore Dollar", "exotic", 5, 0.0001),
-  fx("USD/INR", "US Dollar / Indian Rupee", "exotic", 4, 0.01, { oanda: false }),
+  // BiQuote lists USDINR, but its own hasData flag flapped to false and its bid/ask spread was ~1.5 % (2026-12-07):
+  // not a usable USD/INR rate, so it is not offered as a source.
+  fx("USD/INR", "US Dollar / Indian Rupee", "exotic", 4, 0.01, { oanda: false, biquote: false }),
 ];
 
 const BINANCE_SPOT: Array<[string, string, number]> = [
@@ -291,10 +316,11 @@ export const COMMODITY_INSTRUMENTS: Instrument[] = [
     2,
     [
       oandaCfd("XAU_USD"),
+      bq("XAUUSD", "cfd"),
       { provider: "alphavantage", symbol: "METAL:XAU", kind: "reference", label: "Alpha Vantage gold spot/history (end of day)" },
       { provider: "twelvedata", symbol: "XAU/USD", kind: "reference", label: "Twelve Data gold spot (paid Grow plan)" },
     ],
-    "Spot gold, USD per troy ounce. Not COMEX GC futures. Free sources: OANDA practice (CFD) or Alpha Vantage (end of day).",
+    "Spot gold, USD per troy ounce. Not COMEX GC futures. Free sources: BiQuote (public, live broker CFD), OANDA practice (CFD) or Alpha Vantage (end of day).",
   ),
   commodity(
     "XAG/USD",
@@ -303,18 +329,19 @@ export const COMMODITY_INSTRUMENTS: Instrument[] = [
     3,
     [
       oandaCfd("XAG_USD"),
+      bq("XAGUSD", "cfd"),
       { provider: "alphavantage", symbol: "METAL:XAG", kind: "reference", label: "Alpha Vantage silver spot/history (end of day)" },
       { provider: "twelvedata", symbol: "XAG/USD", kind: "reference", label: "Twelve Data silver spot (paid Grow plan)" },
     ],
-    "Spot silver, USD per troy ounce. Not COMEX SI futures.",
+    "Spot silver, USD per troy ounce. Not COMEX SI futures. Free sources: BiQuote (public, live broker CFD), OANDA practice (CFD) or Alpha Vantage (end of day).",
   ),
-  commodity("XPT/USD", "Platinum spot", "metal", 2, [oandaCfd("XPT_USD")], `Platinum, USD/oz. ${CFD_NOTE} No free alternative source found.`),
-  commodity("XPD/USD", "Palladium spot", "metal", 2, [oandaCfd("XPD_USD")], `Palladium, USD/oz. ${CFD_NOTE} No free alternative source found.`),
+  commodity("XPT/USD", "Platinum spot", "metal", 2, [oandaCfd("XPT_USD"), bq("XPTUSD", "cfd")], `Platinum, USD/oz. ${CFD_NOTE} BiQuote: public broker CFD.`),
+  commodity("XPD/USD", "Palladium spot", "metal", 2, [oandaCfd("XPD_USD"), bq("XPDUSD", "cfd")], `Palladium, USD/oz. ${CFD_NOTE} BiQuote: public broker CFD.`),
   commodity("XCU/USD", "Copper (CFD)", "metal", 4, [oandaCfd("XCU_USD")], `Copper, USD per pound. ${CFD_NOTE}`),
   // Energy CFDs
-  commodity("WTI/USD", "WTI Crude Oil (CFD)", "energy", 3, [oandaCfd("WTICO_USD")], `${CFD_NOTE} Not NYMEX CL.`),
-  commodity("Brent/USD", "Brent Crude Oil (CFD)", "energy", 3, [oandaCfd("BCO_USD")], `${CFD_NOTE} Not ICE Brent futures.`),
-  commodity("NG/USD", "Natural Gas (CFD)", "energy", 4, [oandaCfd("NATGAS_USD")], `${CFD_NOTE} Not NYMEX NG.`),
+  commodity("WTI/USD", "WTI Crude Oil (CFD)", "energy", 3, [oandaCfd("WTICO_USD"), bq("USOIL", "cfd")], `USD per barrel. ${CFD_NOTE} BiQuote USOIL: public broker CFD. Not NYMEX CL.`),
+  commodity("Brent/USD", "Brent Crude Oil (CFD)", "energy", 3, [oandaCfd("BCO_USD"), bq("UKOIL", "cfd")], `USD per barrel. ${CFD_NOTE} BiQuote UKOIL: public broker CFD. Not ICE Brent futures.`),
+  commodity("NG/USD", "Natural Gas (CFD)", "energy", 4, [oandaCfd("NATGAS_USD"), bq("XNGUSD", "cfd")], `USD per MMBtu. ${CFD_NOTE} BiQuote XNGUSD: public broker CFD. Not NYMEX NG.`),
   commodity("HO/USD", "Heating Oil", "energy", 4, [], "DATA NOT AVAILABLE FROM CONFIGURED FREE PROVIDERS: no free heating-oil feed was found."),
   // Energy reference series (EIA via Alpha Vantage; one value per day)
   commodity(
@@ -343,6 +370,27 @@ export const COMMODITY_INSTRUMENTS: Instrument[] = [
     [{ provider: "alphavantage", symbol: "SERIES:NATURAL_GAS", kind: "reference", label: "EIA Henry Hub spot (daily, single value)" }],
     "Henry Hub spot, USD per MMBtu, one value per day. Not NYMEX NG futures.",
     "commodity:NATGAS_EIA",
+  ),
+  // Base metals: BiQuote only. Quoted around LME levels (copper ≈ 12,000), i.e. USD per tonne; BiQuote's metadata does
+  // not state the unit, so it is not combined with OANDA's copper (USD per pound) above.
+  ...(
+    [
+      ["XCUUSD", "Copper", "XCU_T"],
+      ["XALUSD", "Aluminium", "XAL"],
+      ["XZNUSD", "Zinc", "XZN"],
+      ["XNIUSD", "Nickel", "XNI"],
+      ["XPBUSD", "Lead", "XPB"],
+    ] as Array<[string, string, string]>
+  ).map(([sym, name, id]) =>
+    commodity(
+      `${name}/USD`,
+      `${name} (CFD, USD per tonne)`,
+      "metal",
+      2,
+      [bq(sym, "cfd")],
+      `${name} broker CFD from BiQuote (${sym}), quoted around LME price levels (USD per tonne; the unit is inferred, BiQuote does not state it). Not an LME contract.`,
+      `commodity:${id}_USD`,
+    ),
   ),
   // Agriculture CFDs
   commodity("Wheat/USD", "Wheat (CFD)", "agriculture", 3, [oandaCfd("WHEAT_USD")], CFD_NOTE),

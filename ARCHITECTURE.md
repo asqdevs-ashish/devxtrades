@@ -62,13 +62,19 @@ store has rehydrated from SQLite, so defaults can never overwrite saved data.
    UTC buckets). Impossible → explicit error listing available timeframes.
 3. Adapter fetch → `CandleSeries` with provenance: provider, providerSymbol, exchange, exchangeTs, receivedAt,
    status, live, sourceKind, sourceLabel, alternatives, supportedTimeframes, volumeNote, note.
-4. Status: `historical` for end-of-day sources, `stale` when data age exceeds tolerance, `rate_limited` /
+4. Status: `historical` for end-of-day sources, `stale` when data age exceeds tolerance (a provider that reports its
+   own market state, i.e. BiQuote, overrides this with `closed` / `stale`), `rate_limited` /
    `not_configured` / `unavailable` / `disconnected` / `error` from typed `ProviderError` codes, plus a stable
    `errorCode` (see API_DOCUMENTATION.md). `fetchSeries` / `fetchQuoteFor` never throw: one instrument cannot fail a
    batch, and an unexpected error is logged and returned as `INTERNAL` for that instrument only.
 5. Browser live updates: `liveStreamFor()` subscribes to the native base interval; `LiveBucketAggregator` builds
    aggregated live bars (e.g. 45m from 15m, 5s from 1s) without double-counting the REST bar's volume. USD-M
    futures use two sockets (`/market` klines, `/public` book ticker).
+   BiQuote charts share one SignalR connection per page (`src/lib/client/biquoteHub.ts`: ref-counted `Subscribe` /
+   `SubscribeCandles`, automatic reconnect, re-subscribe and REST refetch), started only after the REST history is on
+   screen. Ticks build the open bar by their own UTC timestamp, `ReceiveCandle` replaces each closed bar, and
+   `biquoteFeedStatus()` decides LIVE / STALE / CLOSED from real ticks and the hub's market state
+   (`src/lib/market/biquote.ts`, pure and unit-tested).
 6. Shared server state (provider-config memo, Twelve Data cache, usage counters, alert worker) lives on `globalThis`
    so every route bundle shares it — and so it survives `next dev` hot reloads. Provider configs cached there carry
    a shape version (`PROVIDER_CONFIG_SHAPE`): one built by older code is rebuilt, never used; the alert worker's boot-time

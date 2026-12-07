@@ -12,7 +12,9 @@ import { startTdServer, stopServer, type TdServer } from "./support/td-server";
  * Crypto goes to the real public Binance API, as in the other specs. No real Twelve Data key is used or needed.
  */
 const SHOTS = "test-results/provider-errors";
-const NO_OTHER_KEYS = { OANDA_API_KEY: "", OANDA_ACCOUNT_ID: "", ALPHAVANTAGE_API_KEY: "" };
+// These servers reproduce "no free gold source": the keyless BiQuote source is switched off as well (BiQuote enabled is
+// covered by e2e/biquote.spec.ts).
+const NO_OTHER_KEYS = { OANDA_API_KEY: "", OANDA_ACCOUNT_ID: "", ALPHAVANTAGE_API_KEY: "", BIQUOTE_ENABLED: "false" };
 
 type Json = Record<string, any>;
 

@@ -220,6 +220,15 @@ export interface TwelveDataPlanInfo {
   note?: string;
 }
 
+/** Last REST success / failure seen by the server for a keyless provider (BiQuote). Times in ms. */
+export interface ProviderHealth {
+  lastOkAt: number | null;
+  lastErrorAt: number | null;
+  lastError: string | null;
+  consecutiveFailures: number;
+  cooldownUntil: number | null;
+}
+
 export interface ProviderStatusResponse {
   serverTime: number;
   dataMode: "live" | "demo";
@@ -239,6 +248,8 @@ export interface ProviderStatusResponse {
     docsUrl: string;
     usage?: ProviderUsage;
     plan?: TwelveDataPlanInfo;
+    /** BiQuote: this server's last REST success / failure. */
+    health?: ProviderHealth;
     /** Set when this provider's status could not be read on the server (the other providers are still listed). */
     error?: string;
   }>;

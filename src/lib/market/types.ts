@@ -12,6 +12,7 @@ export type ProviderId =
   | "twelvedata"
   | "alphavantage"
   | "frankfurter"
+  | "biquote"
   | "forex"
   | "commodity"
   | "demo";
@@ -187,9 +188,20 @@ export interface Degraded {
   message: string;
 }
 
+/**
+ * The provider itself says its newest datum is not a current price (BiQuote: `marketState: "closed"` or
+ * `stale: true` on the tick that accompanies the candles). Overrides the generic age-based check, which cannot tell a
+ * closed market's last daily bar from a live one.
+ */
+export interface ProviderFreshness {
+  status: Extract<FeedStatus, "closed" | "stale">;
+  message: string;
+}
+
 export interface AdapterCandles {
   candles: Candle[];
   exchangeTs: number | null;
+  freshness?: ProviderFreshness;
   /** True when served from a cache instead of a new upstream request. */
   fromCache?: boolean;
   /** When the served candles were fetched from the provider (ms). */
@@ -216,6 +228,8 @@ export interface QuotePayload {
   fundingRate?: number | null;
   nextFundingTime?: number | null;
   openInterest?: number | null;
+  /** Provider-reported market state when this is not a current price (see ProviderFreshness). Not sent to clients. */
+  freshness?: ProviderFreshness;
 }
 
 export interface MarketDataAdapter {

@@ -129,7 +129,7 @@ export function ChartPanel({
   const emaProfile = useAppStore((s) => s.emaProfile);
   const history = useAppStore((s) => s.drawingHistory[key]);
   const preferredProvider = settings.preferredProviders?.[slot.instrumentId] ?? null;
-  const { candles, dataKey, series, quote, loading, refreshing, loadingHistory, error, stream, status, refresh, loadOlder } = useMarketSeries(
+  const { candles, dataKey, series, quote, loading, refreshing, loadingHistory, error, stream, status, statusNote, live, refresh, loadOlder } = useMarketSeries(
     slot.instrumentId,
     slot.timeframe,
     settings.dataMode,
@@ -712,7 +712,7 @@ export function ChartPanel({
         ) : null}
         <div className="ml-auto flex items-center gap-2">
           <span data-testid={`feed-status-${slotIndex}`} data-status={effectiveStatus} className="contents">
-            <StatusBadge status={effectiveStatus} detail={series?.note} />
+            <StatusBadge status={effectiveStatus} detail={statusNote ?? series?.note} />
           </span>
           {series?.sourceLabel ? (
             <span
@@ -743,7 +743,28 @@ export function ChartPanel({
           ) : (
             <span className="hidden text-[10px] text-[var(--text-muted)] md:inline">{series?.noSource ? "NO SOURCE" : series?.provider?.toUpperCase()}</span>
           )}
-          {stream?.status === "reconnecting" ? (
+          {live ? (
+            <span
+              className="text-[10px]"
+              data-testid="chart-stream-status"
+              data-stream={stream?.status ?? "none"}
+              data-subscription={live.subscription ?? ""}
+              title={
+                stream?.status === "open"
+                  ? `BiQuote SignalR stream connected${live.lastTickAt ? ` · last tick ${new Date(live.lastTickAt).toLocaleTimeString()}` : " · no tick yet"}. Ticks update the open bar; each closed bar is replaced by BiQuote's own candle.`
+                  : `BiQuote stream ${stream?.status ?? "not started"}${stream?.lastError ? `: ${stream.lastError}` : ""}. Candles are refreshed over REST every 30 s meanwhile.`
+              }
+              style={{ color: stream?.status === "open" && live.subscription !== "closed" ? "var(--up)" : "var(--warn)" }}
+            >
+              {stream?.status === "open"
+                ? live.subscription === "closed"
+                  ? "stream · market closed"
+                  : "● stream"
+                : stream?.status === "reconnecting"
+                  ? "stream reconnecting…"
+                  : "stream connecting…"}
+            </span>
+          ) : stream?.status === "reconnecting" ? (
             <span className="text-[10px]" style={{ color: "var(--warn)" }}>
               reconnecting…
             </span>

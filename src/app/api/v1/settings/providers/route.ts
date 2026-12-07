@@ -2,6 +2,7 @@ import { ok } from "@/lib/api/respond";
 import { PROVIDER_CATALOG } from "@/lib/providers/catalog";
 import { encryptionKeyHealth, providerPublicStates } from "@/server/credentials";
 import { usageSummary } from "@/server/usage";
+import { biquoteHealth } from "@/lib/providers/biquote";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,7 @@ export async function GET() {
       ...entry,
       state: states.find((s) => s.id === entry.id),
       usage: usageSummary(entry.id),
+      ...(entry.id === "biquote" ? { health: biquoteHealth() } : {}),
     })),
   });
 }

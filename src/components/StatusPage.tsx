@@ -22,8 +22,10 @@ export function StatusPage() {
   const probe = async (instrumentId: string) => {
     setProbing(instrumentId);
     try {
+      // "id@provider" probes that provider (e.g. gold from BiQuote even when OANDA is configured and preferred).
+      const [id, provider] = instrumentId.split("@");
       const res = await fetch(
-        `/api/v1/market/sources?instrument=${encodeURIComponent(instrumentId)}&timeframe=1h`,
+        `/api/v1/market/sources?instrument=${encodeURIComponent(id)}&timeframe=1h${provider ? `&provider=${encodeURIComponent(provider)}` : ""}`,
       );
       const data = await res.json();
       setProbes((prev) => ({
@@ -93,7 +95,9 @@ export function StatusPage() {
                       ? "crypto:coinbase:BTC-USD"
                       : p.provider === "kraken"
                         ? "crypto:kraken:XBTUSD"
-                        : p.provider === "demo"
+                        : p.provider === "biquote"
+                          ? "commodity:XAU_USD@biquote"
+                          : p.provider === "demo"
                           ? "crypto:binance:BTCUSDT"
                           : "forex:EUR_USD";
               const result = probes[sample];

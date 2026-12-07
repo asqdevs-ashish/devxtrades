@@ -26,6 +26,9 @@ const KEYED_ENV = [
   "ALPHAVANTAGE_ENABLED",
 ];
 for (const k of KEYED_ENV) delete process.env[k];
+// These cases are about selection when NO keyless gold / forex source is enabled (the situation before BiQuote, and
+// still the situation with BIQUOTE_ENABLED=false). BiQuote enabled is covered in biquote.test.ts.
+process.env.BIQUOTE_ENABLED = "false";
 
 const { closeDb, getDb } = await import("@/server/db");
 const usage = await import("@/server/usage");
@@ -281,7 +284,9 @@ describe("plan detection that throws is contained (fail closed, rest of the API 
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     plantUnreadablePlan();
     const statuses = providerStatuses();
-    expect(statuses).toHaveLength(9);
+    // 10 providers since BiQuote (public) was added; every one is still reported.
+    expect(statuses).toHaveLength(10);
+    expect(statuses.find((s) => s.provider === "biquote")).toMatchObject({ requiresCredentials: false });
     const tdStatus = statuses.find((s) => s.provider === "twelvedata")!;
     expect(tdStatus.error).toContain("Twelve Data (Basic) status could not be read: plan storage unreadable");
     expect(tdStatus.assetClasses).toEqual([]);

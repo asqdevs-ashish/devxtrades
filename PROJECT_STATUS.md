@@ -155,8 +155,30 @@ Last updated: **2026-12-06** · Next.js 16.4.6 · React 19.2 · Node 24.22 · br
 62. The chart's source picker said "auto (oanda)" and listed Twelve Data as "(not configured)" when no source was
     selected / Twelve Data was configured but not on the plan. Now "auto (none available)" and "(not on this plan)".
 
+## BiQuote provider (2026-12-07): added, and bugs found on the way
+
+BiQuote (keyless MT5 broker feed) now serves gold, silver, platinum, palladium, oil, natural gas, base metals and 19
+forex pairs, 1m to 1D, with a live SignalR stream in the browser. Details: `BIQUOTE_INTEGRATION_REPORT.md`.
+
+63. BiQuote's `time` field ("2026.12.07 06:44:26", MetaTrader format) is accepted by `Date.parse` as **local** time,
+    which is hours off in India. Only ISO timestamps with an explicit Z/offset are accepted now (`parseUtcIso`).
+64. The SignalR negotiate request was blocked by the browser ("Failed to fetch"): the client sends credentials by
+    default, and BiQuote's CORS allows every origin only without credentials. The fix is `withCredentials: false`.
+    While this was broken, the REST fallback kept the charts updating every 30 s.
+65. The stream indicator lived in the chart legend, which is hidden on multi-chart layouts. It is now in the chart
+    header.
+66. Registering the BiQuote debug hook replaced `window.__devx`, so ChartPanel's chart registry pointed at the old
+    object. It now extends the existing object.
+67. USD/INR on BiQuote: `hasData` flapped to false and the spread was about 1.5 %. It is not taken from BiQuote.
+68. With a keyless gold source, the "no free gold source" tests no longer reproduced that case. Those test servers now
+    switch BiQuote off explicitly (`BIQUOTE_ENABLED=false`), and their assertions are unchanged.
+69. The gap after a dropped stream was refetched only when SignalR's own automatic reconnect succeeded, not when
+    DEVXTRADES had to start a fresh connection after a failed start. Both paths now refetch.
+
 ## Open external dependencies
 
-- Your free keys (Alpha Vantage, Twelve Data) and/or an OANDA practice account to activate forex intraday and
-  commodities. See `FREE_PROVIDER_SETUP.md`.
+- Nothing for live gold, silver, oil and forex: BiQuote needs no key (only network access to biquote.io, including
+  WebSockets for the live stream).
+- Optional: your free keys (Alpha Vantage, Twelve Data) and/or an OANDA practice account as additional forex and
+  commodity sources. See `FREE_PROVIDER_SETUP.md`.
 - `npm run vapid` if you want Web Push.
