@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: **2026-12-01** · Next.js 16.4.6 · React 19.2 · Node 24.22 · branch history in local git (`git log`).
+Last updated: **2026-12-06** · Next.js 16.4.6 · React 19.2 · Node 24.22 · branch history in local git (`git log`).
 
 ## Phase summary
 
@@ -18,6 +18,9 @@ Last updated: **2026-12-01** · Next.js 16.4.6 · React 19.2 · Node 24.22 · br
 | 9 | Server-side alert worker + Web Push | VERIFIED (push needs VAPID keys) |
 | 10 | Rebrand DEVXTRADES, Docker removal, docs | COMPLETED |
 | 11 | Tests: 93 unit, 27 E2E (production build) | VERIFIED |
+| 12 | Final polish: drawing auto-exit, axis-aware wheel/drag, context menu, Refresh vs Reload, resizable workspace, themes (incl. System), persistence, real-interaction E2E (93 unit, 41 E2E passed) — see `FINAL_POLISH_REPORT.md` | VERIFIED |
+| 13 | Global EMA profile (one EMA set synced to every chart, SQLite slice `emaProfile`, deterministic migration of per-chart EMAs, EMA templates), Refresh chart → live (latest data, newest candle, same zoom, auto-follow), labelled Go to real-time, honest DISCONNECTED state (111 unit, 48 E2E passed, real stop/start checked in the browser) — see `GLOBAL_EMA_REPORT.md`, `REFRESH_TO_LIVE_REPORT.md` | VERIFIED |
+| 14 | Environment & API configuration: `.env.local` ↔ encrypted Settings precedence (per field, flags, `OANDA_ENV`), source shown in Settings, startup key validation, `npm run env:check`, `npm run providers:check`, sectioned `.env.example`, honest calendar/news, auth-failure status, provider facts re-verified 2026-12-06 — see `ENVIRONMENT_SETUP.md`, `ENV_SETUP_HINGLISH.md` | VERIFIED (keyed providers: NOT TESTED with real keys — none supplied) |
 
 ## Bugs found and fixed in the existing code
 
@@ -41,6 +44,116 @@ Last updated: **2026-12-01** · Next.js 16.4.6 · React 19.2 · Node 24.22 · br
     (heating oil, coffee, cocoa, cotton — could not be confirmed without an account); they now show
     "DATA NOT AVAILABLE" or use a verified free reference series instead.
 12. Service worker cached JS cache-first, pinning stale code after updates.
+
+## Final polish (2026-12-04): bugs found and fixed
+
+13. Every drawing tool stayed active after it was completed (e.g. Fibonacci kept drawing on the next click). Tools
+    now return to the cursor (setting: **Settings → Chart & theme → Drawing behaviour**, or the chart's ⚙ dialog).
+14. Wheel over the right price axis was ignored (the handler returned early for x > plot width). Wheel on the
+    axis now zooms prices around the pointer price; wheel on the chart zooms time around the pointer.
+15. Dragging the chart, a drawing or a pinch moved in the wrong direction in some paths; a left-pointing ray
+    collapsed to a point; hit-testing did not match what was drawn for long rays / extended lines / channels.
+16. Locked drawings could not be selected (so they could never be unlocked from the chart).
+17. One drag of an object produced one undo step **per mouse-move frame**; now one step per gesture.
+18. Switching symbol briefly drew the previous symbol's candles with the new symbol's labels.
+19. Zoom / scroll / price scale were reset on every reload and every symbol switch; they are now stored per chart.
+20. Closing the tab within the 800 ms sync debounce lost the last change; a pending flag now replays it from the
+    local copy on the next start.
+21. The bottom-panel splitter saved every intermediate height; the right panel had a fixed width.
+22. Theme had no "System" option and the toggle could flash the wrong theme before hydration.
+23. The server state whitelist did not include the new `workspace` / `chartViews` slices (found by the new
+    persistence test) — they are now stored in SQLite too.
+24. A right-click within 700 ms of the previous menu was ignored (a touch-only dedupe applied to the mouse).
+25. Mobile: releasing a long-press clicked the menu item that opened under the finger ("Refresh chart").
+26. Auto-follow stayed paused after a drawing was finished (a "Go to real-time" button appeared for no reason).
+27. An empty chart drew two overlapping "no candles" messages (canvas + panel).
+28. Playwright emptied `test-results/` on every run, deleting `test-results/final-polish/`; its output now goes to
+    `test-results/playwright/`.
+
+## Global EMA + refresh-to-live (2026-12-06): bugs found and fixed
+
+29. EMAs were stored per chart (`indicators[chart]`, plus an unused `customEmas` slice): an EMA added on one chart
+    never reached the others. Now one global `emaProfile` (SQLite slice, migration 2 `global_ema_profile`).
+30. Every chart panel subscribed to the whole `indicators` map, so any indicator change on one chart re-rendered all
+    charts; panels now subscribe to their own list + the EMA profile only.
+31. A failed Refresh chart kept the green **LIVE** badge (chart and top bar) while nothing was updating; it now shows
+    **DISCONNECTED** until fresh data actually arrives, and the live stream reconnects.
+32. Refresh chart left the view where it was in history; it now fetches, jumps to the newest candle at the same zoom
+    and resumes auto-follow (requirement change; the old E2E assertion was updated, see TESTING_REPORT §3.3).
+33. 4-chart layout: a bottom-row chart with a provider banner overflowed onto the bottom panel tabs.
+34. The "Refresh failed" toast used the success (check) icon.
+35. Indicator / EMA / chart templates and watchlists saved in the same millisecond got the **same id**, so applying
+    one template could apply the other (found by a new unit test).
+36. Test infrastructure: the PWA service worker forwards `/api` requests itself, so Playwright `page.route` could
+    not simulate an outage; outage tests now block the service worker.
+
+## Environment & API configuration (2026-12-06): bugs found and fixed
+
+37. Keys in `.env.local` were only a fallback "when nothing is saved in Settings", and a Settings row created by the
+    first Test made the app ignore them. Now `.env.local` wins per field, Settings is the fallback, and the source is
+    shown on every card.
+38. The economic calendar called Twelve Data `/economic_calendar`, which now returns **404** (and was budgeted as a
+    credit each time). The module now reports **unavailable** and makes no request.
+39. Settings claimed "live WebSocket" for Coinbase/Kraken (they are polled REST here) and a free Alpha Vantage news
+    feed (`NEWS_SENTIMENT` is premium). Corrected.
+40. A Twelve Data Test spends 2 credits, but only 1 was counted against the local 8/min budget.
+41. HTTP 401/403 were reported as a generic upstream error and retried. Now **AUTHENTICATION FAILED**, not retried.
+42. `npm run setup`: an empty `APP_ENCRYPTION_KEY=` line counted as "key present" (the regex crossed the newline into
+    the next line), so no key was generated.
+43. `npm run vapid`: same regex bug — with an empty `WEB_PUSH_PUBLIC_KEY=` line (as in the new template) it said
+    "keys already exist" and generated nothing.
+44. Alpha Vantage's per-second and 25/day limit messages mention the premium plans, so they were classified as
+    "not available on the free plan" instead of **RATE LIMITED**.
+45. Alpha Vantage's daily-limit message contains "We have detected your API key as <KEY>", which flowed into the
+    test result (API response, UI, SQLite). Redacted at the source, and every Test message is now scrubbed of the
+    provider's keys.
+46. The Alpha Vantage Test said "Key valid" — but its free endpoints return data for any key (live-tested). It now
+    says the key cannot be verified.
+47. OANDA with a wrong account ID produced "Upstream 400 … data unavailable". The Test now checks the token
+    (`/v3/accounts`) first and names the wrong part (token / environment vs. `OANDA_ACCOUNT_ID`).
+
+## Twelve Data credit optimisation (2026-12-07): bugs found and fixed
+
+48. One chart on a Twelve Data symbol cost ~8 credits/min on its own: a quote poll every 10 s and a candle refresh
+    every 30 s, each a new upstream request (only a 3–4 s route cache in front).
+49. Identical requests arriving together (two panels on one symbol, React StrictMode's double effects, the Data &
+    health provenance probe) each went upstream: 18 such requests cost 8 credits. Now one shared request.
+50. Requests for the same data with different shapes (limit 500 / 400 / 5, quote batches in another order) had
+    different cache keys → separate credits. Candles are now cached per symbol + native interval.
+51. Scrolling back on a Twelve Data chart re-downloaded the latest window (`endTime` was ignored) — a credit for
+    nothing. Older pages now use `end_date` and are fetched once.
+52. No reaction to a provider 429: every following request still went out (5 × 429 in the simulator). Now a cooldown
+    until the reset (next minute; 00:00 UTC for the daily limit), no retries.
+53. `api-credits-used` / `api-credits-left` were ignored, so another app on the same key was invisible. They are
+    recorded, shown, and "0 left" stops requests until the next minute.
+54. Gold/silver resolved to Twelve Data Basic when OANDA/Alpha Vantage were not configured → "available starting
+    with Grow" at a credit per poll. Basic is no longer selected for commodities (nor listed as a commodities
+    provider); a paid plan is used only after Test connection recorded it.
+55. Every Twelve Data quote showed **STALE**: `/quote`'s `timestamp` is the open of today's daily bar; the price's
+    own time is `last_quote_at`.
+56. Watchlist and background work could use the last credits of a minute, so opening a chart failed with RATE
+    LIMITED. 2 credits per minute are now kept for chart loads.
+
+## Provider plan crash (2026-12-07): bugs found and fixed
+
+57. **`GET /api/v1/market/quote` → HTTP 500** after the Twelve Data key was saved: `TypeError: Cannot read
+    properties of undefined (reading 'plan')` in `twelveDataPlan()`. The provider-config memo lives on `globalThis`
+    (shared by every route bundle, survives `next dev` hot reloads); a config object built by the code from before
+    `options` existed was still in it and was returned to the new code. Memo entries now carry a shape version and
+    anything else is rebuilt; `options` is always an object (NULL / invalid JSON / arrays → `{}`).
+58. The background alert worker's timer (started once at boot) kept running boot-time code after hot reloads — the
+    code that kept writing those old-shape objects. The timer now runs the cycle installed by the newest build.
+59. Plan detection could take the whole market API down. Missing, malformed or unrecognised plan info now means "no
+    commodities" (fail closed, logged); `/market/status` reports a provider it cannot read with `error` and keeps the
+    others; quotes and candles never throw (one instrument cannot fail a batch).
+60. Gold/silver with only a Twelve Data Basic key said **NOT CONFIGURED** although the key was configured. Now
+    **UNAVAILABLE** / `PROVIDER_NOT_SUPPORTED` with the providers that can serve it; instruments with no source say
+    `DATA_UNAVAILABLE`. A provider "not in your plan" answer is `PROVIDER_NOT_SUPPORTED`, not a generic error.
+61. Any failed `/market/status` check showed "Cannot reach the DEVXTRADES server" (and DISCONNECTED), even when the
+    server answered with HTTP 500. The browser now tells "no answer" apart from "answered with an error" (banner, top
+    bar badge, chart refresh status); the API returns JSON errors with the route name.
+62. The chart's source picker said "auto (oanda)" and listed Twelve Data as "(not configured)" when no source was
+    selected / Twelve Data was configured but not on the plan. Now "auto (none available)" and "(not on this plan)".
 
 ## Open external dependencies
 

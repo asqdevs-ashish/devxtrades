@@ -1,68 +1,97 @@
 # FREE PROVIDER SETUP — DEVXTRADES (Hinglish guide)
 
-> Research date: **2026-12-01**. Limits aur plans badal sakte hain — har provider ka official link neeche diya hai,
-> setup se pehle ek baar check kar lena. Full details: `FREE_API_RESEARCH.md`.
+> Limits **2026-12-06** ko official docs + live requests se dobara check kiye (pehli research 2026-12-01).
+> Plans badal sakte hain — setup se pehle official link ek baar dekh lena. Poori table: `FREE_API_RESEARCH.md`.
+> `.env.local` banane ka beginner guide (Windows 11 + VS Code + PowerShell): **`ENV_SETUP_HINGLISH.md`**.
 
 ## Pehle yeh samjho (sabse important)
 
-- **Crypto ke liye kuch bhi setup nahi karna.** Binance, Binance Futures (USDⓈ-M + COIN-M), Coinbase aur Kraken
-  public APIs hain — koi account, koi key nahi. App kholte hi live data aata hai.
-- **Forex daily chart bhi bina key ke chalta hai** — Frankfurter (ECB reference rates). Yeh din me ek baar ka
-  official rate hai, isliye app isko **HISTORICAL** dikhata hai, kabhi LIVE nahi.
-- **Intraday forex (1m, 5m, 1h…) ke liye** ek key chahiye: **OANDA Practice** (best, bid/ask ke saath) ya
-  **Twelve Data Basic** (free, 800 requests/day).
+- **Crypto ke liye kuch bhi setup nahi karna.** Binance Spot, Binance USDⓈ-M + COIN-M Futures, Coinbase aur Kraken
+  public APIs hain — koi account nahi, koi key nahi. App kholte hi data aata hai.
+- **Forex daily chart bhi bina key ke** — Frankfurter (ECB reference rates). Din me ek baar ka official rate hai,
+  isliye app isko **HISTORICAL** dikhata hai, kabhi LIVE nahi.
+- **Intraday forex (1m, 5m, 1h…)** ke liye ek key chahiye: **OANDA Practice** (token + account ID) ya
+  **Twelve Data Basic** (sirf key).
 - **Commodities (gold, oil…)**: free me exchange futures data kahin nahi milta. Options:
-  - **OANDA Practice** → gold, silver, platinum, palladium, oil, natural gas, wheat, corn… ke **CFD** prices (live).
-  - **Alpha Vantage free key** → gold/silver spot + EIA oil/gas daily + monthly agri prices (**end-of-day**).
-- Saari keys **Settings → Data Providers** me daalni hain. `.env` file me kuch edit karne ki zarurat nahi.
-- Keys **encrypted** (AES-256-GCM) SQLite me save hoti hain. Browser me kabhi wapas nahi aati — sirf last 4
-  characters dikhte hain (`••••1234`).
+  **OANDA Practice** CFD prices (live) ya **Alpha Vantage free key** (end-of-day, HISTORICAL).
+- **Economic calendar aur news: UNAVAILABLE.** Koi free API integrated nahi hai (Twelve Data ka calendar endpoint
+  404 deta hai; Alpha Vantage news premium hai). Iske liye koi variable nahi hai — app saaf "unavailable" likhta hai.
+
+### Key kahan daalein? Do tareeke — dono sahi hain
+
+| Tareeka | Kaise | Settings me kya dikhega |
+|---|---|---|
+| **A. `.env.local` file** | Variable me key paste karo, app restart karo | **Configured through .env.local** |
+| **B. Settings page** | Settings → Data Providers → card → key paste → Test → Save (encrypted SQLite me save) | **Encrypted app settings** |
+
+- Dono jagah key ho to **`.env.local` wali jeetegi**; Settings wali "fallback" ban ke padi rehti hai.
+- Key nahi daali to bas woh provider **Not configured** rahega — app band nahi hoga.
+- Key kabhi browser ya API response me wapas nahi aati (sirf `••••1234` jaisa hint, aur woh bhi sirf Settings
+  wali key ka).
+
+### Saari variables ek nazar me
+
+| Provider | Variables (`.env.local`) | Key chahiye? | Khali chhod sakte ho? |
+|---|---|---|---|
+| Binance Spot / USDⓈ-M / COIN-M | `BINANCE_ENABLED`, `BINANCE_FUTURES_ENABLED`, `BINANCE_COINM_ENABLED` | ❌ | ✅ (khali = on) |
+| Coinbase / Kraken | `COINBASE_ENABLED`, `KRAKEN_ENABLED` | ❌ | ✅ |
+| Frankfurter (ECB) | `FRANKFURTER_ENABLED` | ❌ | ✅ |
+| OANDA Practice | `OANDA_API_KEY` + `OANDA_ACCOUNT_ID` (+ `OANDA_ENV=practice`, `OANDA_ENABLED`) | ✅ token **+ account ID** | ✅ agar OANDA use nahi karna |
+| Twelve Data Basic | `TWELVEDATA_API_KEY` (+ `TWELVEDATA_ENABLED`) | ✅ | ✅ |
+| Alpha Vantage | `ALPHAVANTAGE_API_KEY` (+ `ALPHAVANTAGE_ENABLED`) | ✅ | ✅ |
+
+`*_ENABLED` khali chhodo (recommended) — tab Settings ka on/off toggle kaam karta hai. `true`/`false` likhoge to
+`.env.local` jeetega aur Settings ka toggle lock ho jayega.
 
 ---
 
-## 1. Binance / Binance Futures / Coinbase / Kraken (Crypto)
+## 1. Binance / Binance Futures / Coinbase / Kraken (Crypto) — kuch nahi karna
 
 | | |
 |---|---|
-| Official | Binance: https://github.com/binance/binance-spot-api-docs · Coinbase: https://docs.cdp.coinbase.com · Kraken: https://docs.kraken.com/api/ |
-| Account | **Nahi chahiye** |
-| Key | **Nahi chahiye** — app me "Public API – No key required" likha dikhega |
-| Live / historical | Binance: live WebSocket + history (1s se 1M tak). Coinbase/Kraken: REST, har 10s refresh |
-| Limits | Binance 6,000 weight/min per IP; app normal use me iske paas bhi nahi jaata |
-| Licence | Public market data, personal use ke liye |
+| Docs | Binance Spot: https://developers.binance.com/docs/binance-spot-api-docs · USDⓈ-M: https://developers.binance.com/docs/derivatives/usds-margined-futures/general-info · Coinbase: https://docs.cdp.coinbase.com · Kraken: https://docs.kraken.com/api/ |
+| Account / key | **Nahi chahiye** — Settings me "Public API · no key" dikhega |
+| Live | Binance: **WebSocket live** (spot + futures). Coinbase/Kraken: REST, har ~10 s refresh (unka public WebSocket hai, par yeh app use nahi karta) |
+| Free limits | Binance Spot 6,000 request-weight/min per IP (1 klines call = weight 2); USDⓈ-M aur COIN-M 2,400/min; zyada karoge to 429, phir 418 IP ban (2 min se 3 din). Coinbase public REST 10 req/s per IP. Kraken call-counter max 15 (har ~3 s me 1 kam hota hai). Normal use me app in limits ke paas bhi nahi jaata |
+| Dhyan do | Binance USDⓈ-M pe gold/silver/oil wale **perpetuals** bhi hain — yeh USDT-settled **crypto derivatives** hain, asli spot metal ya CME/ICE futures **nahi** |
 
-**DEVXTRADES me:** Settings → Data Providers → Crypto providers → card kholo → **Test connection** dabao →
-"Reachable. BTCUSDT last close …" aana chahiye. Bas.
+**Check:** Settings → Data Providers → Binance Spot → **Test connection** → "Reachable. BTCUSDT last close …".
+Ya terminal me `npm run providers:check -- --public-only`.
 
-> Note: Binance kuch countries me blocked hai. Is PC se 2026-12-01 ko sab endpoints chal rahe the.
+> Binance kuch countries me blocked hai. Is PC se 2026-12-06 ko sab chal raha tha.
 
 ---
 
-## 2. OANDA Practice (Forex + Commodity CFDs) — optional, best for live forex
+## 2. OANDA Practice (Forex + Commodity CFDs) — optional, live forex ke liye best
 
 | | |
 |---|---|
-| Official | https://developer.oanda.com/rest-live-v20/introduction/ |
-| Free? | Haan — **fxTrade Practice (demo) account** free hai |
-| Eligibility | **Country pe depend karta hai.** Agar OANDA ki site "unable to offer accounts to residents of this country" dikhaye, to aapke region me available nahi hai — tab isko skip karo aur Twelve Data / Alpha Vantage use karo. India ke liye official page se confirm nahi ho paaya, khud signup try karke dekho. Restriction bypass (VPN, galat address) **mat karna**. |
-| Credentials | 1) **API token** 2) **Account ID** (format jaisa `101-001-1234567-001`) |
-| Limits | 120 requests/second, 20 streams — personal use ke liye bahut hai |
-| Data | Forex bid/ask live, candles 5s se monthly tak; metals/energy/agri **CFDs** (aapke OANDA division pe depend) |
+| Docs | https://developer.oanda.com/rest-live-v20/introduction/ |
+| Free account | **fxTrade Practice (demo)** — signup: https://fxtrade.oanda.com/your_account/fxtrade/register/gate |
+| Eligibility | **Country pe depend.** Site "unable to offer accounts to residents of this country" dikhaye to aapke region me nahi hai — skip karo, Twelve Data / Alpha Vantage use karo. India ke liye official page se confirm nahi ho paaya. VPN / galat address se bypass **mat karna**. v20 API "OANDA Global Markets" aur "OANDA TMS Brokers" divisions me available nahi hai |
+| Credentials | 1) **API token** 2) **Account ID** — **dono zaroori** |
+| Variables | `OANDA_API_KEY=<token>` · `OANDA_ACCOUNT_ID=101-001-1234567-001` · `OANDA_ENV=practice` |
+| Free limits | 120 requests/second per IP, 20 active streams, max 2 nayi connections/second |
+| Data | Forex bid/ask live (app REST poll karta hai), candles 5 s se monthly; metals/energy/agri **CFDs** (division pe depend) |
 | Licence | Aapke OANDA agreement ke hisaab se, personal use |
 
 **Steps:**
-1. OANDA website pe **demo / practice account** banao.
-2. Login karke **My Account → Manage API Access** (My Services ke andar) kholo.
-3. API licence accept karo → **Generate** dabao → token copy karo (sirf ek baar dikhta hai, safe rakhna).
-4. Account ID wahi portal me account list me dikhega (practice account wala copy karna).
-5. DEVXTRADES → **Settings → Data Providers → Forex providers → OANDA v20 (Practice)** card kholo.
-6. **API token** aur **Account ID** paste karo, Environment = **Practice (demo)**.
-7. **Test connection** dabao → "Connected to practice account (USD). N tradeable instruments." aana chahiye.
-   Test result me yeh bhi dikhega ki kaunse metals/commodities aapke account me hain.
-8. **Save** dabao. Ab EUR/USD, XAU/USD etc. ke charts OANDA se live aayenge.
+1. Upar wale link se **Practice (demo) account** banao, email verify karo, login karo.
+2. **My Account → My Services → Manage API Access** kholo → licence accept karo → **Generate** → token copy karo
+   (pura token sirf ek baar dikhta hai — safe rakho, kisi ko mat bhejo).
+3. **Account ID** portal ki account list me dikhega — format `101-001-1234567-001` (yeh login name nahi hai).
+   Practice account wala hi copy karo.
+4. `.env.local` me: `OANDA_API_KEY=` ke aage token, `OANDA_ACCOUNT_ID=` ke aage account ID, `OANDA_ENV=practice`.
+   (Ya Settings → Data Providers → OANDA card me paste karke **Save**.)
+5. App restart karo → `npm run providers:check -- --only=oanda` ya Settings me **Test connection**.
+   Sahi ho to: "Connected to practice account (USD). N tradeable instruments."
+6. Galat ho to message batata hai kya galat hai:
+   - "OANDA rejected the API token for the practice environment" → token galat, ya **live** token practice pe
+     daala (practice token ke saath `OANDA_ENV=practice`, live ke saath `live`).
+   - "the token is valid, but account … is not one of its practice accounts (…)" → `OANDA_ACCOUNT_ID` galat; bracket
+     me us token ke sahi account IDs dikhte hain.
 
-> Dhyan do: Practice prices broker ke CFD quotes hain — exchange futures nahi, aur live account se thoda alag ho
-> sakte hain.
+> Practice prices broker ke **CFD quotes** hain — exchange futures nahi, aur live account se thoda alag ho sakte hain.
 
 ---
 
@@ -70,23 +99,41 @@
 
 | | |
 |---|---|
-| Official | Pricing: https://twelvedata.com/pricing · Docs: https://twelvedata.com/docs |
-| Free plan | **Basic ($0)** |
-| Credentials | Sirf **API key** |
-| Limits | **8 requests/minute, 800/day** (00:00 UTC pe reset). App khud count karta hai aur limit se pehle ruk jaata hai (RATE LIMITED dikhata hai) |
-| Live | Real-time **forex** ✅ (polled). WebSocket sirf **trial** (8 symbols) — app use nahi karta |
-| Commodities | ❌ **Basic plan pe commodity market data nahi hai** (XAU/USD, WTI etc. ke liye paid Grow plan chahiye) |
-| Licence | Basic = personal / internal use only, commercial nahi |
+| Signup | https://twelvedata.com/register · Key page: https://twelvedata.com/account/api-keys · Pricing: https://twelvedata.com/pricing |
+| Free plan | **Basic ($0)** — "not licensed for commercial use" (sirf personal) |
+| Credentials | Sirf **API key** → `TWELVEDATA_API_KEY` |
+| Free limits | **8 API credits/minute, 800/day** (00:00 UTC reset). 1 price/quote/time_series = 1 credit per symbol. App khud ginta hai aur limit se pehle ruk jaata hai (RATE LIMITED) — details neeche "Credits kaise bachte hain" |
+| Live | Real-time **forex** ✅ (REST poll). WebSocket sirf **trial** (8 symbols) — app use nahi karta |
+| Commodities | ❌ Basic plan pe commodity market data **nahi** (XAU/USD, XAG/USD paid Grow+ plan pe). App Basic key se gold/silver **kabhi request nahi karta** — Settings me Twelve Data sirf **Forex** section me dikhta hai. Paid plan ho to Settings → **Test connection** chalao: test plan (`grow`, `pro`…) record karta hai, tab gold/silver ke liye bhi use hoga |
+| Calendar | ❌ `/economic_calendar` ab 404 deta hai (2026-12-06) |
 
 **Steps:**
-1. https://twelvedata.com pe free account banao (email verify).
-2. Dashboard me **API Keys** section se key copy karo.
-3. DEVXTRADES → Settings → Data Providers → **Twelve Data (Basic)** → key paste → **Test connection**.
-   Result me plan aur "EUR/USD = …" dikhega. (Test 1 credit use karta hai.)
-4. **Save**.
+1. Register karo, email verify karo.
+2. **Account → API Keys** se key copy karo.
+3. `.env.local` me `TWELVEDATA_API_KEY=<key>` (ya Settings me paste → Save).
+4. Restart → `npm run providers:check -- --only=twelvedata` → "Key valid (Basic). EUR/USD = …".
+   Ek test **2 credits** use karta hai (`/api_usage` + `/price`).
+5. Galat key → **AUTHENTICATION FAILED** ("apikey parameter is incorrect…").
 
-> Tip: 8/min ka matlab hai ek saath bahut saare forex charts/watchlist khologe to RATE LIMITED aa sakta hai.
-> OANDA available ho to forex ke liye OANDA better hai.
+**Credits kaise bachte hain (automatic, kuch set nahi karna):**
+
+| Kya | Kaise |
+|---|---|
+| Duplicate requests | Ek hi symbol ki ek saath aayi saari requests (do charts, watchlist, Data panel, React StrictMode ka double-mount) **ek hi** upstream request share karti hain |
+| Candles | Server cache (memory + SQLite `candle_cache`), har symbol + interval ke liye ek bar se thoda kam time tak (1m → 50 s, 15m → ~3 min, 1h → ~5 min, 1D → ~30 min). Restart ke baad bhi cache rehta hai. Peeche scroll karne par `end_date` se purana page sirf ek baar aata hai |
+| Quotes | 50 s cache; browser Twelve Data quotes ko **1 minute me ek baar** poll karta hai (crypto wale 10 s hi rehte hain); tab hidden ho to poll nahi |
+| Charts ko priority | Har minute ke **aakhri 2 credits** chart kholne ke liye bache rehte hain — watchlist/quote refresh unhe use nahi karta |
+| 429 | Koi automatic retry nahi. Provider 429 de to **cooldown**: agle minute tak (daily limit ho to 00:00 UTC tak) ek bhi request nahi jaati |
+| Headers | Har response ke `api-credits-used` / `api-credits-left` padhe jaate hain. Agar provider bole "0 left" (doosra app same key use kar raha ho) to app bhi ruk jaata hai |
+
+Jab refresh nahi ho sakta, purana **asli** data uske asli time ke saath dikhaya jaata hai aur badge **DELAYED** /
+**RATE LIMITED** hota hai — kabhi LIVE nahi. Kuch cached na ho to error waisa hi dikhta hai (koi price banaya nahi jaata).
+
+Usage dekhne ke liye: chart ke neeche **Data & health** tab → "Twelve Data credits" (is minute X/8, aaj N/800, provider
+ke headers, cooldown, plan) — ya Settings → Twelve Data card kholo, ya `/status` page.
+
+> Ek hi key do jagah (jaise `npm run dev` wali window aur doosra app) use karoge to 8/min dono me baTega — headers se
+> app ko pata chal jaata hai, par credits phir bhi share hote hain. OANDA mile to forex ke liye OANDA better hai.
 
 ---
 
@@ -94,27 +141,27 @@
 
 | | |
 |---|---|
-| Official | Docs: https://www.alphavantage.co/documentation/ · Key: https://www.alphavantage.co/support/#api-key |
-| Free | Free key, lifetime |
-| Credentials | Sirf **API key** |
-| Limits | **25 requests per day** — bahut kam! App har response ko SQLite me 6–24 ghante cache karta hai aur counter rakhta hai |
-| Data (free) | FX daily/weekly/monthly; **Gold/Silver spot + history**; **WTI, Brent, Natural Gas** daily (EIA); **Copper, Wheat, Corn, Cotton, Sugar, Coffee** monthly (global price) |
-| Live? | ❌ Sab end-of-day / monthly — app inko **HISTORICAL** dikhata hai |
-| Licence | Personal use; FRED/IMF series unke terms ke under |
+| Key form | https://www.alphavantage.co/support/#api-key (form bharo → key turant screen pe) · Docs: https://www.alphavantage.co/documentation/ |
+| Credentials | Sirf **API key** → `ALPHAVANTAGE_API_KEY` |
+| Free limits | **25 requests/day** (aur ~1 request/second se tez nahi). App har response SQLite me 6–24 ghante cache karta hai aur counter rakhta hai |
+| Data (free) | FX daily/weekly/monthly; **Gold/Silver** spot + daily history; **WTI, Brent, Natural Gas** daily; **Copper, Wheat, Corn, Cotton, Sugar, Coffee** monthly. `FX_INTRADAY` aur `NEWS_SENTIMENT` premium hain |
+| Live? | ❌ Sab end-of-day / monthly → app **HISTORICAL** dikhata hai |
 
 **Steps:**
-1. https://www.alphavantage.co/support/#api-key pe form bharo → free key turant milti hai.
-2. DEVXTRADES → Settings → Data Providers → **Alpha Vantage (free key)** → key paste → **Test connection**
-   (1 request use hoti hai) → "Key valid. EUR/USD = …" → **Save**.
-3. Ab ye instruments kaam karenge: XAU/USD & XAG/USD (daily), **WTI·EIA**, **Brent·EIA**, **NG·HenryHub** (daily),
-   **Copper/Wheat/Corn/Cotton/Sugar/Coffee ·Global** (sirf **1M** timeframe).
+1. Form bharo → key copy karo.
+2. `.env.local` me `ALPHAVANTAGE_API_KEY=<key>` (ya Settings → Save).
+3. Restart → `npm run providers:check -- --only=alphavantage` (1 of 25 requests use hoti hai).
+
+> ⚠️ **Important (2026-12-06 ko test kiya):** Alpha Vantage free endpoints pe **koi bhi key** chalti hai — galat key
+> pe bhi data aa jaata hai. Isliye Test "CONNECTED · Data received … the key itself cannot be confirmed" dikhata hai.
+> App jhooth-mooth "key valid" nahi bolta. Key dhyan se copy karo.
 
 ---
 
 ## 5. Frankfurter (ECB rates) — kuch nahi karna
 
-Keyless. Forex ke daily/weekly/monthly charts (INR samet 30 currencies). Settings me "Public API – No key required".
-Intraday nahi milta — 1m/1h buttons disabled dikhenge (yeh bug nahi, honest behaviour hai).
+Keyless, koi quota nahi (sirf abuse pe rate-limit). Forex daily/weekly/monthly (INR samet ~30 currencies).
+ECB rate roz ~16:00 CET pe aata hai. Intraday nahi — 1m/1h buttons disabled dikhte hain (honest behaviour).
 
 ---
 
@@ -124,21 +171,27 @@ Intraday nahi milta — 1m/1h buttons disabled dikhenge (yeh bug nahi, honest be
 |---|---|
 | Crypto (har exchange alag instrument) | Wahi exchange (Binance / Coinbase / Kraken) — kabhi mix nahi hota |
 | Forex pairs | OANDA → Twelve Data → Alpha Vantage (EOD) → Frankfurter (EOD, keyless) |
-| Gold / Silver | OANDA CFD → Alpha Vantage spot (EOD) → Twelve Data (paid plan only) |
+| Gold / Silver | OANDA CFD → Alpha Vantage (EOD) → Twelve Data (sirf paid Grow+ plan, Test connection ke baad; Basic key se kabhi nahi) |
 | Platinum, Palladium, Copper CFD, WTI/Brent/NG CFD, Wheat/Corn/Soy/Sugar CFD | Sirf OANDA |
 | WTI·EIA, Brent·EIA, NG·HenryHub, *·Global monthly | Sirf Alpha Vantage |
 | Heating Oil, Cocoa | **DATA NOT AVAILABLE FROM CONFIGURED FREE PROVIDERS** |
 
-Chart header me **source dropdown** se manually provider choose kar sakte ho. Agar chosen provider available nahi,
-to app yellow banner me batata hai ki dusra source use ho raha hai — kabhi chupke se switch nahi karta.
+Chart header ke **source dropdown** se provider khud choose kar sakte ho. Chosen provider available na ho to app
+yellow banner me batata hai — chupke se switch nahi karta.
 
-## 7. Problem aaye to
+## 7. Status ka matlab
 
 | Dikhe | Matlab / kya karein |
 |---|---|
-| NOT CONFIGURED | Us instrument ke kisi provider ki key save nahi hai |
-| RATE LIMITED | Free limit khatam (Twelve Data 8/min ya Alpha Vantage 25/day). Thoda wait karo / kal tak |
-| HISTORICAL | End-of-day source (ECB / Alpha Vantage) — live price nahi hai |
-| STALE | 2+ minute se naya data nahi aaya |
-| DISCONNECTED | Internet / provider tak connection nahi |
-| "re-enter: encryption key changed" | `.env.local` ka `APP_ENCRYPTION_KEY` badal gaya — key dobara daalo |
+| CONNECTED | Test pass — data aaya |
+| NOT CONFIGURED / NOT TESTED | Key nahi daali (optional) — app phir bhi chalega |
+| AUTHENTICATION FAILED | Key/token galat, ya OANDA token aur `OANDA_ENV`/account ID match nahi karte |
+| RATE LIMITED | Free limit khatam (Twelve Data 8/min ya 800/day, Alpha Vantage 25/day) — wait karo / kal |
+| DATA UNAVAILABLE | Provider pahuncha par data nahi diya (plan me nahi, ya symbol nahi) |
+| PROVIDER DISCONNECTED | Internet / provider tak connection nahi |
+| DISABLED | `X_ENABLED=false` ya Settings me off |
+| HISTORICAL | End-of-day source (ECB / Alpha Vantage) — live price nahi |
+| "re-enter: encryption key changed" | `.env.local` ka `APP_ENCRYPTION_KEY` badal gaya — purani `.env.local` wapas lao ya keys dobara daalo |
+
+Licence: sab providers **personal use** ke liye. DEVXTRADES ke paas data aage bechne/dikhane (redistribution) ka koi
+adhikaar nahi hai, aur free plans bhi yeh nahi dete.

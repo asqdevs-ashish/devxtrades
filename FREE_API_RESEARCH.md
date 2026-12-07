@@ -1,33 +1,46 @@
 # Free API research — DEVXTRADES
 
-**Research date:** 2026-12-01. Facts below come from each provider's official documentation/pricing pages (links
-in the table) and from live requests made from the development PC on that date. Pricing and limits change; re-check
-the linked pages before relying on them. Nothing here was assumed from memory without a source or a live test.
+**Research dates:** 2026-12-01, **re-verified 2026-12-06** (official docs/pricing pages + live requests from the
+development PC, including requests with deliberately invalid keys to see how each provider rejects them). Pricing
+and limits change; re-check the linked pages before relying on them. Nothing here was assumed from memory without a
+source or a live test. DEVXTRADES has **no redistribution rights** for any of this data: personal use only.
 
-Legend: ✅ verified (official page and/or live request) · ⚠️ partially verified · ❌ not available on the free tier ·
-❓ could not be verified.
+Legend: ✅ verified · ⚠️ partially / with caveat · ❌ not available on the free tier · — not applicable.
 
-## 1. Summary table
+## 1. Provider table
 
-| # | Provider | Genuinely free? | API key | Real-time on free | WebSocket on free | Free limits | Historical OHLCV | Forex / commodity coverage on free | Personal use / licence | Region | Used in DEVXTRADES as |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | **Binance Spot** ([docs](https://github.com/binance/binance-spot-api-docs)) | ✅ public market data | No | ✅ live | ✅ 1,024 streams/connection, 24 h connection life, 300 connections / 5 min / IP, 5 msgs/s | 6,000 request-weight/min/IP (429 → 418 ban) | ✅ klines `1s 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M`, max 1,000/request | Crypto only | Public market data; [terms](https://www.binance.com/en/terms) contain no market-data redistribution clause — treat as personal use | Endpoint reachable from this PC ✅ (blocked in some countries, e.g. the US) | Crypto spot: live WS + REST |
-| 2 | **Binance USDⓈ-M Futures** ([docs](https://developers.binance.com/docs/derivatives/usds-margined-futures/general-info)) | ✅ public | No | ✅ | ✅ — **observed 2026-12-01:** klines stream only on `wss://fstream.binance.com/market/stream`, book ticker on `/public/stream`; the legacy `/stream` route no longer pushes klines | Weight limits in `/fapi/v1/exchangeInfo` | ✅ (no `1s`) | Crypto perpetuals, funding (`premiumIndex`), open interest — all ✅ live-tested | as above | ✅ reachable | Perpetuals: live WS (2 sockets) + REST |
-| 3 | **Binance COIN-M Futures** (dapi) | ✅ public | No | ✅ | ✅ `wss://dstream.binance.com/stream` ✅ live-tested | Weight limits | ✅ (no `1s`) | Inverse perpetuals. Volume in **contracts** (BTC 100 USD, others 10 USD) — DEVXTRADES shows base-asset volume (`q`) | as above | ✅ reachable | Inverse perpetuals |
-| 4 | **Coinbase** ([WS overview](https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-overview), [candles](https://docs.cdp.coinbase.com/exchange/reference/exchangerestapi_getproductcandles)) | ✅ public | No (public channels) | ✅ | ✅ public channels: heartbeats, candles (5-min buckets), status, ticker, ticker_batch, level2, market_trades; subscribe within 5 s; 8 connections + 8 msgs / s / IP | Public REST rate not published on the candle page | ✅ granularity `60 300 900 3600 21600 86400` s, max 300 candles/request | Crypto only | Public | ✅ reachable | Crypto spot: REST (polled every 10 s in this build) |
-| 5 | **Kraken** ([docs](https://docs.kraken.com/api/)) | ✅ public | No | ✅ | ✅ `wss://ws.kraken.com/v2` (ticker public) | "call counter 15–20 depending on tier" | ✅ OHLC intervals (min) `1 5 15 30 60 240 1440 10080 21600`; ❓ the 720-bar cap was not re-confirmed on the docs page | Crypto only | Public | ✅ reachable | Crypto spot: REST (polled) |
-| 6 | **OANDA v20** ([intro](https://developer.oanda.com/rest-live-v20/introduction/), [dev guide](https://developer.oanda.com/rest-live-v20/development-guide/)) | ✅ "Try a free demo account" (fxTrade Practice) | Yes — personal access token + account ID | ✅ practice pricing | Streaming host `stream-fxpractice.oanda.com` (20 active streams/IP); DEVXTRADES polls REST | 120 REST requests/s per IP; ≤2 new connections/s | ✅ candles from `S5` to `M` | FX pairs + metal/energy/agri **CFDs** (division dependent) | Governed by your OANDA agreement; personal use | ❓ **India eligibility not verifiable** — the help site shows "OANDA is unable to offer accounts to residents of this country" for unsupported countries; v20 is "available to all divisions except OANDA Global Markets and OANDA TMS Brokers" | Forex + commodity CFDs (optional) |
-| 7 | **Twelve Data — Basic** ([pricing](https://twelvedata.com/pricing), [docs](https://twelvedata.com/docs), [WS trial](https://support.twelvedata.com/en/articles/5335783-trial)) | ✅ Basic = $0 | Yes | ✅ "Real-time forex market data" | ⚠️ **trial only**: 1 connection, up to 8 symbols (full WS from the Pro plan) — not used | **8 credits/min, 800/day** (resets 00:00 UTC); time_series/quote/price = 1 credit/symbol | ✅ `1min 5min 15min 30min 45min 1h 2h 4h 8h 1day 1week 1month` | Forex ✅. **Commodities market data ❌ on Basic** ("Market data: No"; Grow from $29/month) | "Basic is not licensed for commercial use" — personal/internal only | Not region-restricted on the pages read | Forex (optional, key) |
-| 8 | **Alpha Vantage** ([docs](https://www.alphavantage.co/documentation/), [premium](https://www.alphavantage.co/premium/), [key](https://www.alphavantage.co/support/#api-key)) | ✅ free key | Yes | ❌ end-of-day only for what we use (`FX_INTRADAY` is premium) | ❌ none | **25 requests/day** | `FX_DAILY/WEEKLY/MONTHLY`; `GOLD_SILVER_HISTORY` daily/weekly/monthly; `WTI`, `BRENT`, `NATURAL_GAS` daily/weekly/monthly; `COPPER`, `WHEAT`, `CORN`, `COTTON`, `SUGAR`, `COFFEE` monthly/quarterly/annual | FX EOD, gold/silver spot (`GOLD_SILVER_SPOT`), EIA energy spot, IMF monthly agri/copper. No platinum/palladium/cocoa/heating oil | FRED/IMF-sourced series bound by FRED/IMF terms; personal use | Global | Forex EOD + commodity reference series (optional, key) |
-| 9 | **Frankfurter** ([site](https://frankfurter.dev/)) — ECB reference rates | ✅ open, no account | No | ❌ one fixing per business day (~16:00 CET) | ❌ | No published hard limit (cached 1 h in SQLite) | ✅ daily time series (live-tested `/v1/{start}..{end}`) | 30 currencies incl. **INR** (live `/v1/currencies`) | ECB reference rates are public | Global ✅ | Keyless forex fallback (HISTORICAL) |
+| Provider | Market | API Key | Free Limit | Live Data | Historical | WebSocket |
+|---|---|---|---|---|---|---|
+| **Binance Spot** ([docs](https://developers.binance.com/docs/binance-spot-api-docs)) | Crypto spot | No — market data is `NONE` security ("Public endpoint — no API key needed") | 6,000 request-weight/min per IP (klines = weight 2); 429 on excess, then 418 IP ban (2 min → 3 days) | ✅ live — **WebSocket used by DEVXTRADES** | ✅ klines `1s`…`1M`, max 1,000/request | ✅ public; 1,024 streams/connection, 24 h connection life — used |
+| **Binance USDⓈ-M Futures** ([docs](https://developers.binance.com/docs/derivatives/usds-margined-futures/general-info)) | Crypto **perpetuals**, USDT-settled. Includes metal/energy-linked perpetuals: these are **crypto derivatives**, not commodity spot or CME/ICE futures | No | 2,400 request-weight/min per IP (`/fapi/v1/exchangeInfo`) | ✅ live — WebSocket used (klines on `/market`, book ticker on `/public`) | ✅ (no `1s`) | ✅ public — used |
+| **Binance COIN-M Futures** | Crypto inverse perpetuals | No | 2,400 request-weight/min per IP | ✅ live — WebSocket used | ✅ (no `1s`); volume in contracts → DEVXTRADES shows base-asset volume | ✅ public — used |
+| **Coinbase** ([docs](https://docs.cdp.coinbase.com)) | Crypto spot | No (public endpoints) | Public REST 10 requests/s per IP (burst 15); WebSocket 8 connections/s and 8 unauthenticated messages/s per IP | ⚠️ near-real-time: **REST polled every ~10 s** in this build | ✅ candles, granularity 60/300/900/3600/21600/86400 s, max 300/request | ✅ offered ("most channels available without authentication") — **not used by DEVXTRADES** |
+| **Kraken** ([docs](https://docs.kraken.com/api/)) | Crypto spot | No (public endpoints) | Call counter: max 15 (Starter) / 20, decays 0.33/s | ⚠️ near-real-time: **REST polled every ~10 s** | ✅ OHLC 1/5/15/30/60/240/1440/10080/21600 min, "up to 720 of the most recent" entries | ✅ `wss://ws.kraken.com/v2` public — **not used** |
+| **OANDA v20** ([intro](https://developer.oanda.com/rest-live-v20/introduction/), [dev guide](https://developer.oanda.com/rest-live-v20/development-guide/)) | Forex + metal/energy/agri **CFDs** (division dependent) | **Yes**: personal access token **+ account ID**; free fxTrade **Practice** (demo) account | 120 requests/s per IP; 20 active streams; ≤ 2 new connections/s | ✅ practice pricing (bid/ask) — REST polled | ✅ candles `S5`…`M` | ❌ no WebSocket; HTTP streaming (`stream-fxpractice.oanda.com`) — not used |
+| **Twelve Data Basic** ([pricing](https://twelvedata.com/pricing), [docs](https://twelvedata.com/docs)) | Forex (commodities **not** on Basic) | **Yes** | **8 API credits/min, 800/day** (UTC); `/price`, `/quote`, `/time_series` = 1 credit per symbol, `/api_usage` = 1 | ✅ real-time forex — REST polled | ✅ `1min`…`1month` | ⚠️ trial only (8 symbols) — not used |
+| **Alpha Vantage** ([docs](https://www.alphavantage.co/documentation/), [key](https://www.alphavantage.co/support/#api-key)) | Forex EOD, gold/silver, WTI/Brent/natural gas, agri/copper | **Yes** (free) — ⚠️ **not validated** on free endpoints: any non-empty key returns data (live test 2026-12-06) | **25 requests/day**; bursts above ~1 request/s are refused | ❌ (`FX_INTRADAY` is premium) | ✅ FX daily/weekly/monthly; `GOLD_SILVER_HISTORY` daily/weekly/monthly; WTI/Brent/NG daily/weekly/monthly; agri/copper monthly+ | ❌ |
+| **ECB reference rates via Frankfurter** ([site](https://frankfurter.dev/)) | Forex (~30 currencies incl. INR), daily | No | "No quotas" (rate-limited only against abuse); v1 deprecated in favour of v2 but "remains available indefinitely" | ❌ one fixing per business day (~16:00 CET) → HISTORICAL | ✅ daily since 1999 | ❌ |
+
+Not integrated (no variables, nothing claimed): ECB's own SDMX data portal (Frankfurter already serves the ECB
+fixings), DhanHQ, any paid feed.
 
 ### Economic calendar / news
 
-| Provider | Finding |
-|---|---|
-| Twelve Data `/economic_calendar` | Plan-dependent; DEVXTRADES calls it only with a configured key and shows *not configured / empty* otherwise. No events are invented. |
-| Alpha Vantage `NEWS_SENTIMENT` | Available with the free key but would share the 25 requests/day budget. **Not wired into the UI in this build.** |
-| ForexFactory JSON / scraped calendars | **Rejected**: undocumented, no API terms — scraping is out of policy. |
+| Provider | Finding (2026-12-06) | DEVXTRADES |
+|---|---|---|
+| Twelve Data `/economic_calendar` | Not in the current docs; live request returns **HTTP 404** | Removed. `GET /api/v1/calendar` returns `status: "unavailable"`, no events |
+| Alpha Vantage `NEWS_SENTIMENT` | **Premium** on the current docs | News not implemented |
+| ForexFactory JSON / scraped calendars | Undocumented, no API terms — scraping is out of policy | Rejected |
+
+### How providers reject bad credentials (live, 2026-12-06)
+
+| Request (fake key) | Response | DEVXTRADES status |
+|---|---|---|
+| Twelve Data `/api_usage?apikey=<fake>` | HTTP 401 `{"code":401,"message":"**apikey** parameter is incorrect…"}` | AUTHENTICATION FAILED |
+| OANDA practice `/v3/accounts` with a fake Bearer token | HTTP 401 "Insufficient authorization to perform request." | AUTHENTICATION FAILED ("token rejected for the practice environment") |
+| OANDA practice `/v3/accounts/101-001-0000000-001/summary` | HTTP 400 "Invalid value specified for 'accountID'" | Test now checks `/v3/accounts` first, so a wrong account ID is reported by name |
+| Alpha Vantage `CURRENCY_EXCHANGE_RATE`, `FX_DAILY`, `GOLD_SILVER_SPOT` with `apikey=<fake>` | **HTTP 200 with real data** | CONNECTED, message says the key **cannot be verified** (never "key valid") |
+| Alpha Vantage, 4 requests within ~1 s | `Information`: "…spreading out your free API requests more sparingly (1 request per second)…" | RATE LIMITED (was misread as "premium" before this fix) |
 
 ## 2. What is NOT available for free (honest gaps)
 
@@ -40,7 +53,7 @@ Legend: ✅ verified (official page and/or live request) · ⚠️ partially ver
 | Intraday forex without a key | ❌ Frankfurter is daily. Intraday FX needs OANDA practice or a Twelve Data Basic key. |
 | Centralised FX volume | Does not exist (OTC market). OANDA reports tick volume; it is labelled as such. |
 
-## 3. Live verification log (2026-12-01, from this PC)
+## 3. Live verification log (2026-12-01, from this PC — see §1 for the 2026-12-06 re-check)
 
 | Request | Result |
 |---|---|
@@ -62,12 +75,26 @@ Legend: ✅ verified (official page and/or live request) · ⚠️ partially ver
 | `alphavantage.co … GOLD_SILVER_SPOT / WTI &apikey=demo` | "demo key is for demo purposes only" — **not verifiable without your free key** |
 | `api.twelvedata.com/time_series?symbol=EUR/USD&apikey=demo` | 200 |
 | `api-fxpractice.oanda.com/v3/accounts` (no token) | 401 "Insufficient authorization" — host reachable; **needs your token** |
+| `api.twelvedata.com/economic_calendar` (2026-12-06) | **404** — endpoint removed |
+| `api.frankfurter.dev/v1/latest` (2026-12-06) | 200 |
 
 ## 4. How these findings are enforced in code
 
 - `src/lib/providers/catalog.ts` — free-tier facts shown in Settings → Data Providers.
+- `src/lib/config/envSpec.ts` + `src/server/credentials.ts` — which `.env.local` variable configures which provider;
+  `.env.local` beats the encrypted Settings copy per field. `npm run env:check` / `npm run providers:check`.
+- `src/lib/providers/index.ts` `testProvider` — status classification (CONNECTED / NOT CONFIGURED / AUTHENTICATION
+  FAILED / RATE LIMITED / DATA UNAVAILABLE / PROVIDER DISCONNECTED); messages are scrubbed of the provider's keys.
 - `src/server/usage.ts` — local request budgets: Twelve Data 8/min + 800/day, Alpha Vantage 25/day (persisted in
-  SQLite, so restarts do not reset them). Requests beyond the budget are refused with **RATE LIMITED**.
+  SQLite, so restarts do not reset them). Requests beyond the budget are refused with **RATE LIMITED**. Also keeps
+  what the provider reports in the `api-credits-used` / `api-credits-left` response headers, a cooldown after a 429
+  (until the next minute, or 00:00 UTC for the daily limit) and 2 credits/min reserved for chart loads.
+- `src/lib/providers/twelvedata.ts` — Twelve Data behaviour this relies on: every response carries
+  `api-credits-used` / `api-credits-left` (credits of the current minute, account-wide); over the limit the API
+  answers `{"code":429,"message":"You have run out of API credits for the current minute…"}` (handled whether it comes
+  as HTTP 200 or HTTP 429); `/quote`'s `timestamp` is the open of the requested bar (default 1day → today 00:00), the
+  price's own time is `last_quote_at`; `/time_series` pages back with `end_date`; the credit cost does not depend on
+  `outputsize`, so one request fetches enough bars for every chart, alert and probe of that symbol + interval.
 - `src/lib/market/timeframes.ts` — `NATIVE_TIMEFRAMES` per provider; anything else is aggregated from an exact
   divisor or reported unavailable.
 - `src/lib/market/instruments.ts` — every source carries its price kind (spot / CFD / reference) and label.

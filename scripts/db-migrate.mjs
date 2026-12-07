@@ -11,6 +11,9 @@ import { loadEnvLocal } from "./env.mjs";
 
 loadEnvLocal();
 const { MIGRATIONS } = await import("../src/server/migrations.ts");
+// Same data steps as src/server/db.ts (the module has no runtime imports, so Node can load it directly).
+const { migrateEmaInDatabase } = await import("../src/lib/chart/emaProfile.ts");
+const DATA_STEPS = { "global-ema-profile": (db) => migrateEmaInDatabase(db) };
 
 const path = resolve(process.cwd(), process.env.SQLITE_DATABASE_PATH || "data/devxtrades.db");
 mkdirSync(dirname(path), { recursive: true });
@@ -24,6 +27,7 @@ for (const m of MIGRATIONS) {
   db.exec("BEGIN");
   try {
     db.exec(m.sql);
+    if (m.data) DATA_STEPS[m.data](db);
     db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)").run(m.version, m.name, Date.now());
     db.exec("COMMIT");
     console.log(`applied ${m.version} ${m.name}`);

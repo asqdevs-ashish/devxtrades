@@ -28,12 +28,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       ? await withTemporaryCredentials(id as ProviderKey, body, () => testProvider(id as ProviderKey))
       : await testProvider(id as ProviderKey);
   clearProviderCache();
-  if (!unsaved) recordTestResult(id as ProviderKey, result.ok, result.message);
+  if (!unsaved) recordTestResult(id as ProviderKey, result.ok, result.message, result.status);
   // Never echo anything that could contain the submitted secret.
   const secrets = Object.values(body.credentials ?? {}).filter((v) => typeof v === "string" && v.length >= 4);
   const message = secrets.reduce((m, s) => m.split(s).join("••••"), result.message);
   return ok({
     ok: result.ok,
+    status: result.status,
     message,
     details: result.details,
     testedUnsavedValues: unsaved,

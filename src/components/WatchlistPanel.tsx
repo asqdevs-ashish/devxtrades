@@ -135,10 +135,15 @@ export function WatchlistPanel({
                         </span>
                       </div>
                     </td>
-                    <td className="num text-right">
+                    <td
+                      className="num text-right"
+                      data-status={q?.status}
+                      title={q?.note ?? (q ? q.status.toUpperCase().replace("_", " ") : undefined)}
+                      style={q && q.status !== "live" && q.status !== "demo" ? { color: "var(--text-muted)" } : undefined}
+                    >
                       {q && Number.isFinite(q.price) && q.price > 0
                         ? q.price.toFixed(inst.pricePrecision)
-                        : q?.status === "not_configured" || q?.status === "error"
+                        : q?.status === "not_configured" || q?.status === "unavailable" || q?.status === "error"
                           ? "—"
                           : "…"}
                     </td>

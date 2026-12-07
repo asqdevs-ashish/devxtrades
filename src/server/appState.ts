@@ -12,7 +12,10 @@ export const STATE_SLICES = [
   "watchlists",
   "drawings",
   "indicators",
+  /** Global EMA settings shared by every chart (length, source, colour, width, style, visibility, display). */
+  "emaProfile",
   "indicatorTemplates",
+  /** Legacy per-chart EMA list (pre global EMA profile); emptied by migration 2, kept so old rows stay readable. */
   "customEmas",
   "alerts",
   "alertEvents",
@@ -23,6 +26,10 @@ export const STATE_SLICES = [
   "favouriteInstruments",
   "chartTemplates",
   "backtestReports",
+  /** Panel sizes (right panel, bottom panel per tab, order book, chart splits). */
+  "workspace",
+  /** Zoom, scroll and price-scale state per chart (instrument|timeframe). */
+  "chartViews",
 ] as const;
 
 export type StateSlice = (typeof STATE_SLICES)[number];

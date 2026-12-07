@@ -14,6 +14,13 @@ manually exercised · **PARTIAL** · **NOT DONE** · **BLOCKED** (external: key/
 | `npm install && npm run dev` only | VERIFIED | `predev` setup script creates env + data dir |
 | `db:migrate`, `db:backup`, `vapid`, `typecheck`, `lint`, `test`, `test:e2e`, `build`, `start` | VERIFIED | all run in this session |
 | PowerShell helper `devxtrades.ps1` | DONE | |
+| Sectioned `.env.example` (A app · B crypto · C forex · D commodities · E calendar/news unavailable · F push/worker), no secrets | DONE | `.env.example`, `src/lib/config/envSpec.ts` (single source of truth) |
+| `npm run setup` creates `.env.local` from the template, never overwrites a file or replaces a key | VERIFIED | fresh / existing / empty-key runs in a scratch folder |
+| `.env.local` beats encrypted Settings per field; `X_ENABLED`, `OANDA_ENV` overrides; Settings copy = fallback | VERIFIED | `server.test.ts` precedence suite; `e2e/env-config.spec.ts` (separate server with env keys) |
+| Startup validation of `APP_ENCRYPTION_KEY` (format + decrypts saved keys), provider sources logged without values | VERIFIED | `server.test.ts`; E2E asserts the startup log names sources and contains no key |
+| `npm run env:check` (never prints secrets, exit 1 only on real problems) | VERIFIED | real `.env.local` (OK) + broken scratch env (10 problems found) + changed-key DB |
+| `npm run providers:check` (CONNECTED / NOT CONFIGURED / AUTHENTICATION FAILED / RATE LIMITED / DATA UNAVAILABLE / PROVIDER DISCONNECTED) | VERIFIED | `e2e/env-config.spec.ts` runs it against a live test server |
+| Settings shows the configuration source (.env.local / encrypted settings / public / not configured), Remove saved key with confirmation | VERIFIED | `e2e/env-config.spec.ts`, `settings-and-layout.spec.ts` |
 
 ## Data providers
 
@@ -26,7 +33,8 @@ manually exercised · **PARTIAL** · **NOT DONE** · **BLOCKED** (external: key/
 | Frankfurter ECB (new, keyless FX daily) | VERIFIED | live candles/quotes (incl. USD/INR) |
 | Alpha Vantage (new: FX EOD, gold/silver, EIA energy, monthly agri) | PARTIAL → BLOCKED | parsers unit-tested; live test needs your free key |
 | OANDA practice (token + account ID + environment, test lists metals/commodities) | BLOCKED | needs account; 401 path verified |
-| Twelve Data Basic (budget 8/min + 800/day, plan-aware errors) | BLOCKED | budget unit-tested; rejected-key path verified live |
+| Twelve Data Basic (budget 8/min + 800/day, plan-aware errors) | VERIFIED | real saved key, isolated server (TESTING_REPORT §3.7); rejected-key path verified live |
+| Twelve Data credit optimisation: in-flight sharing, candle cache (memory + SQLite, < 1 bar), 50 s quote cache, 1-min metered polling, StrictMode-safe client requests, no retries, 429 cooldown, api-credits headers, 2-credit headroom for charts, no commodities on Basic, usage in Data & health / Settings / Status | VERIFIED | 20 unit tests, 4 E2E with a Basic-plan simulator (before/after counts), real-key run (TESTING_REPORT §3.7) |
 | Provider resolver: preferred source, fallback banner, alternatives, supported timeframes | VERIFIED | E2E (ECB timeframe gating), API |
 | Status labels LIVE/DELAYED/HISTORICAL/STALE/DEMO/NOT CONFIGURED/RATE LIMITED/DISCONNECTED | DONE | status mapping + badges |
 | Free-tier budgets persisted in SQLite | VERIFIED | `server.test.ts` |
@@ -45,6 +53,8 @@ manually exercised · **PARTIAL** · **NOT DONE** · **BLOCKED** (external: key/
 | 1/2/4 layouts, sync crosshair/interval, fullscreen, PNG, CSV export | DONE | |
 | Bar replay (no look-ahead) | DONE | browser check |
 | EMA 9/20/50/100/200 defaults, custom length, templates | VERIFIED | reference tests, E2E add EMA |
+| Global EMA profile: one EMA set synced to every chart / timeframe / layout, no duplicates, SQLite + migration | VERIFIED | unit `emaProfile`, `emaStore`; E2E `ema-and-refresh` (4 charts, restart) |
+| Refresh chart → latest data + newest candle + auto-follow; Go to real-time; honest DISCONNECTED | VERIFIED | E2E `ema-and-refresh` (incl. feed down) + manual browser check |
 | RSI / ADX / HV seeding bug fixed (Wilder) | VERIFIED | StockCharts RSI values to 0.01 |
 | 41 indicators | DONE (EMA/RSI/MACD/ATR/BB/ADX/ST/VWAP unit-tested) | |
 | Volume profile: standard value area, POC/VAH/VAL, HVN/LVN | VERIFIED | `valueArea` tests |
@@ -64,7 +74,8 @@ manually exercised · **PARTIAL** · **NOT DONE** · **BLOCKED** (external: key/
 | Web Push (VAPID script, subscribe, test) | DONE | needs `npm run vapid` |
 | Paper trading persisted | VERIFIED | E2E |
 | Strategy tester + CSV export + saved reports | DONE | 6 backtest unit tests (existing) |
-| Journal, calendar (plan-dependent), status page | DONE | |
+| Journal, status page | DONE | |
+| Economic calendar / news | UNAVAILABLE | no free API (Twelve Data calendar 404, Alpha Vantage news premium); reported honestly, no events invented |
 | Backup / restore / export / import / reset | VERIFIED | `server.test.ts` + E2E backup |
 | PWA install primitives, offline shell, update prompt | VERIFIED | E2E (production build) |
 

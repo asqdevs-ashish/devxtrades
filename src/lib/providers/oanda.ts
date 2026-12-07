@@ -75,6 +75,31 @@ export class OandaAdapter implements MarketDataAdapter {
   async testConnection(): Promise<{ ok: boolean; message: string; details?: Record<string, unknown> }> {
     const accountId = this.accountId();
     if (!this.token() || !accountId) return { ok: false, message: "API token and Account ID are required." };
+    const env = getProviderConfig("oanda").environment ?? "practice";
+    // 1) Token: /v3/accounts lists the accounts this token may use (401 = token rejected for this environment).
+    let accounts: Array<{ id: string }>;
+    try {
+      accounts =
+        (await fetchJson<{ accounts?: Array<{ id: string }> }>(`${this.host()}/v3/accounts`, this.provider, { headers: this.headers(), retries: 0 }))
+          .accounts ?? [];
+    } catch (err) {
+      if (err instanceof ProviderError && err.code === "AUTH_FAILED") {
+        throw new ProviderError(
+          "oanda",
+          `Authentication failed: OANDA rejected the API token for the ${env} environment. Check OANDA_API_KEY (or the token saved in Settings); a ${env === "practice" ? "live" : "practice"} token does not work here, so OANDA_ENV must match the account type.`,
+          "AUTH_FAILED",
+        );
+      }
+      throw err;
+    }
+    // 2) Account ID must belong to that token (account IDs are not secret; they are the user's own).
+    if (!accounts.some((a) => a.id === accountId)) {
+      throw new ProviderError(
+        "oanda",
+        `Authentication failed: the token is valid, but account ${accountId} is not one of its ${env} accounts${accounts.length ? ` (${accounts.map((a) => a.id).join(", ")})` : ""}. Check OANDA_ACCOUNT_ID.`,
+        "AUTH_FAILED",
+      );
+    }
     const summary = await fetchJson<{ account: { currency: string; alias?: string } }>(
       `${this.host()}/v3/accounts/${encodeURIComponent(accountId)}/summary`,
       this.provider,

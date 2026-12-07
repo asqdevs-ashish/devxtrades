@@ -57,6 +57,8 @@ export function PaperPanel({ instrumentId }: { instrumentId: string }) {
     let changed = false;
     for (const q of Object.values(quotes)) {
       if (!q || !Number.isFinite(q.price)) continue;
+      // A price re-served while the provider is rate limited / unreachable is not a new tick: never fill on it.
+      if (q.status === "delayed" || q.status === "rate_limited" || q.status === "disconnected" || q.status === "error" || q.status === "unavailable") continue;
       const updated = processTick(next, q.instrumentId, q.price, Date.now(), costs);
       if (updated !== next) {
         next = updated;

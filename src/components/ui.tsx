@@ -156,6 +156,7 @@ const STATUS_META: Record<FeedStatus, { label: string; color: string }> = {
   disconnected: { label: "DISCONNECTED", color: "var(--down)" },
   error: { label: "ERROR", color: "var(--down)" },
   not_configured: { label: "NOT CONFIGURED", color: "var(--warn)" },
+  unavailable: { label: "UNAVAILABLE", color: "var(--warn)" },
   demo: { label: "DEMO", color: "#a78bfa" },
 };
 
@@ -221,15 +222,28 @@ export function Tabs<T extends string>({
   );
 }
 
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Toggle({
+  checked,
+  onChange,
+  label,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}) {
   return (
-    <label className="flex cursor-pointer items-center justify-between gap-3 text-[12px] text-[var(--text-dim)]">
+    <label
+      className={`flex items-center justify-between gap-3 text-[12px] text-[var(--text-dim)] ${disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
+    >
       <span>{label}</span>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
         aria-label={label}
+        disabled={disabled}
         onClick={() => onChange(!checked)}
         className="relative h-5 w-9 shrink-0 rounded-full border transition-colors"
         style={{

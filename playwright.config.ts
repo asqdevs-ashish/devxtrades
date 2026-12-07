@@ -10,6 +10,9 @@ const BASE_URL = process.env.BASE_URL ?? `http://127.0.0.1:${PORT}`;
  */
 export default defineConfig({
   testDir: "./e2e",
+  // Playwright empties its output folder on every run; keep it separate so test-results/final-polish/ (before/after
+  // screenshots) and test-results/screens/ are never deleted by a test run.
+  outputDir: "test-results/playwright",
   timeout: 90_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,

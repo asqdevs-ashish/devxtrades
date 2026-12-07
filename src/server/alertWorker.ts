@@ -24,6 +24,8 @@ interface WorkerState {
   lastError?: string;
   evaluated: number;
   triggered: number;
+  /** The alert cycle of the most recently loaded build of this module (see below). */
+  cycle?: () => Promise<unknown>;
 }
 
 const g = globalThis as unknown as { __devxAlertWorker?: WorkerState };
@@ -50,11 +52,19 @@ export async function runAlertCycle(now = Date.now()): Promise<{ evaluated: numb
     if (!shouldFire(effective, now)) continue;
     try {
       const [series, quote] = await Promise.all([
-        fetchSeries({ instrumentId: alert.instrumentId, timeframe: alert.timeframe, limit: 400 }),
-        fetchQuoteFor(alert.instrumentId),
+        // Low priority: on credit-metered providers (Twelve Data) background checks never take the credits a chart needs.
+        fetchSeries({ instrumentId: alert.instrumentId, timeframe: alert.timeframe, limit: 400, priority: "low" }),
+        fetchQuoteFor(alert.instrumentId, undefined, null, { priority: "low" }),
       ]);
       evaluated++;
-      if (!series.candles.length || series.status === "error" || series.status === "not_configured" || series.status === "rate_limited") {
+      if (
+        !series.candles.length ||
+        series.status === "error" ||
+        series.status === "not_configured" ||
+        series.status === "unavailable" ||
+        series.status === "rate_limited" ||
+        series.status === "disconnected"
+      ) {
         db.prepare("UPDATE alerts SET last_evaluated_at = ? WHERE id = ?").run(now, alert.id);
         continue;
       }
@@ -90,7 +100,7 @@ export function startAlertWorker(): void {
     state.running = true;
     const t0 = Date.now();
     try {
-      await runAlertCycle();
+      await (state.cycle ?? runAlertCycle)();
       state.lastError = undefined;
     } catch (err) {
       state.lastError = err instanceof Error ? err.message : String(err);
@@ -105,6 +115,12 @@ export function startAlertWorker(): void {
   setTimeout(tick, 5_000).unref?.();
   console.log("[devxtrades] background alert worker started (30s interval)");
 }
+
+// The timer is created once per server process and lives on globalThis, but `next dev` re-evaluates this module
+// after every code change. Each evaluation installs its own cycle here, so the timer always runs the NEWEST code.
+// (Before, the timer kept calling the code that existed at boot; that stale code shared globalThis caches with the
+// new code — it rebuilt provider configs in an older shape, which crashed twelveDataPlan() after a hot reload.)
+state.cycle = runAlertCycle;
 
 export function workerStatus() {
   return {

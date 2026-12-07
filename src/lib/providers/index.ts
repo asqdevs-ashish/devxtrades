@@ -6,13 +6,14 @@ import type {
   Instrument,
   InstrumentSource,
   MarketDataAdapter,
+  MarketErrorCode,
   OrderBook,
   ProviderId,
   Quote,
 } from "@/lib/market/types";
 import { ProviderError } from "@/lib/market/types";
 import { catalogEntry, PROVIDER_CATALOG, type ProviderKey } from "@/lib/providers/catalog";
-import { isProviderReady, missingCredentials } from "@/server/credentials";
+import { getProviderConfig, isProviderReady, missingCredentials } from "@/server/credentials";
 import { usageSummary } from "@/server/usage";
 import { alphaVantage } from "./alphavantage";
 import { binance } from "./binance";
@@ -22,7 +23,7 @@ import { demo, demoQuote, demoSeries } from "./demo";
 import { frankfurter } from "./frankfurter";
 import { kraken } from "./kraken";
 import { oanda } from "./oanda";
-import { twelveData } from "./twelvedata";
+import { twelveData, twelveDataPlan } from "./twelvedata";
 
 export const ADAPTERS: Record<ProviderKey | "demo", MarketDataAdapter> = {
   binance,
@@ -70,37 +71,111 @@ export interface ProviderStatus {
   redistributionVerified: false;
   docsUrl: string;
   pricingLabel: string;
-  usage: ReturnType<typeof usageSummary>;
+  usage?: ReturnType<typeof usageSummary>;
+  /** Twelve Data only: the plan recorded by the last connection test (Basic until tested). */
+  plan?: ReturnType<typeof twelveDataPlan>;
+  /** Set when this provider's status could not be read; the other providers are still reported. */
+  error?: string;
+}
+
+const loggedErrors = new Set<string>();
+
+/** Server-side log of an unexpected error (once per distinct message), so a caught failure is never silent. */
+function logOnce(context: string, err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const key = `${context}: ${message}`;
+  if (!loggedErrors.has(key)) {
+    loggedErrors.add(key);
+    if (loggedErrors.size > 200) loggedErrors.clear();
+    console.error(`[devxtrades] ${context}:`, err);
+  }
+  return message;
 }
 
 export function providerStatuses(): ProviderStatus[] {
   return PROVIDER_CATALOG.map((entry) => {
     const a = ADAPTERS[entry.id];
-    return {
+    const base = {
       provider: entry.id,
       label: entry.label,
-      configured: isProviderConfigured(entry.id),
-      missing: missingFor(entry.id),
       requiresCredentials: entry.fields.length > 0,
       realtime: a.capabilities.realtime,
-      historical: supportedTimeframes(entry.id),
-      assetClasses: a.capabilities.instruments,
       depth: a.capabilities.depth,
-      redistributionVerified: false,
+      redistributionVerified: false as const,
       docsUrl: entry.docsUrl,
       pricingLabel: entry.pricingLabel,
-      usage: usageSummary(entry.id),
     };
+    // One provider whose state cannot be read must not take /market/status (and so the whole UI) down.
+    try {
+      const plan = entry.id === "twelvedata" ? twelveDataPlan() : undefined;
+      return {
+        ...base,
+        configured: isProviderConfigured(entry.id),
+        missing: missingFor(entry.id),
+        historical: supportedTimeframes(entry.id),
+        // Twelve Data Basic has no commodities: do not advertise them unless a connection test reported a paid plan.
+        assetClasses: plan && !plan.commodities ? a.capabilities.instruments.filter((c) => c !== "commodity") : a.capabilities.instruments,
+        usage: usageSummary(entry.id),
+        ...(plan ? { plan } : {}),
+      };
+    } catch (err) {
+      const message = logOnce(`status of provider ${entry.id} could not be read`, err);
+      return {
+        ...base,
+        configured: false,
+        missing: [],
+        historical: [],
+        assetClasses: [],
+        error: `${entry.label} status could not be read: ${message}`,
+      };
+    }
   });
 }
 
+/**
+ * A configured provider that still cannot serve this instrument on the account's plan (reason), or null.
+ * Never throws: if the plan cannot be read, the provider is NOT used for plan-gated instruments (fail closed) and
+ * the error is logged, so plan detection can never take the market-data API down.
+ */
+function planRestriction(source: InstrumentSource, instrument: Instrument): string | null {
+  if (source.provider !== "twelvedata" || instrument.assetClass !== "commodity") return null;
+  try {
+    const plan = twelveDataPlan();
+    if (plan.commodities) return null;
+    return plan.note ?? "Twelve Data Grow plan or higher (Basic has no commodities)";
+  } catch (err) {
+    const message = logOnce("Twelve Data plan could not be read (not used for commodities)", err);
+    return `Twelve Data plan could not be read (${message}); not used for commodities`;
+  }
+}
+
+/** Plan wording for messages: "Basic", "Grow", … (only for a plan that was read successfully). */
+function tdPlanLabel(): string {
+  try {
+    const plan = twelveDataPlan();
+    if (plan.source === "invalid") return "";
+    return plan.plan.charAt(0).toUpperCase() + plan.plan.slice(1);
+  } catch {
+    return "";
+  }
+}
+
+function usable(source: InstrumentSource, instrument: Instrument): boolean {
+  return isProviderConfigured(source.provider) && !planRestriction(source, instrument);
+}
+
 function alternativesFor(instrument: Instrument): NonNullable<CandleSeries["alternatives"]> {
-  return instrument.sources.map((s) => ({
-    provider: s.provider,
-    kind: s.kind,
-    ready: isProviderConfigured(s.provider),
-    missing: missingFor(s.provider),
-  }));
+  return instrument.sources.map((s) => {
+    const restriction = planRestriction(s, instrument);
+    const configured = isProviderConfigured(s.provider);
+    return {
+      provider: s.provider,
+      kind: s.kind,
+      ready: configured && !restriction,
+      missing: restriction ? [...missingFor(s.provider), restriction] : missingFor(s.provider),
+      ...(configured && restriction ? { notSupported: restriction } : {}),
+    };
+  });
 }
 
 function timeframesFor(source: InstrumentSource): string[] {
@@ -126,10 +201,24 @@ export type Resolution =
   | {
       ok: false;
       instrument: Instrument;
-      reason: "unknown_instrument" | "not_configured" | "no_source" | "unsupported_timeframe";
+      reason: "unknown_instrument" | "not_configured" | "provider_not_supported" | "no_source" | "unsupported_timeframe";
       missing: string[];
       message: string;
     };
+
+/** API error code for a failed resolution (see MarketErrorCode). */
+export function resolutionErrorCode(reason: Extract<Resolution, { ok: false }>["reason"]): MarketErrorCode {
+  if (reason === "not_configured") return "NOT_CONFIGURED";
+  if (reason === "provider_not_supported") return "PROVIDER_NOT_SUPPORTED";
+  if (reason === "unsupported_timeframe") return "UNSUPPORTED_TIMEFRAME";
+  return "DATA_UNAVAILABLE";
+}
+
+function resolutionStatus(reason: Extract<Resolution, { ok: false }>["reason"]): FeedStatus {
+  if (reason === "not_configured") return "not_configured";
+  if (reason === "unsupported_timeframe") return "error";
+  return "unavailable";
+}
 
 /**
  * Pick the source for an instrument.
@@ -168,12 +257,14 @@ export function resolveInstrument(
   }
   const tf = opts.timeframe;
   const preferred = opts.preferred ? instrument.sources.find((s) => s.provider === opts.preferred) : undefined;
-  if (preferred && isProviderConfigured(preferred.provider) && canServe(preferred, tf)) {
+  if (preferred && usable(preferred, instrument) && canServe(preferred, tf)) {
     return { ok: true, adapter: ADAPTERS[preferred.provider as ProviderKey], source: preferred, providerSymbol: preferred.symbol, instrument };
   }
-  const ready = instrument.sources.filter((s) => isProviderConfigured(s.provider));
+  const ready = instrument.sources.filter((s) => usable(s, instrument));
   const source = ready.find((s) => canServe(s, tf));
   if (!source) {
+    const restrictedSources = instrument.sources.filter((s) => isProviderConfigured(s.provider) && planRestriction(s, instrument));
+    const restricted = restrictedSources.map((s) => planRestriction(s, instrument)).filter((r): r is string => Boolean(r));
     if (ready.length && tf) {
       const options = [...new Set(ready.flatMap(timeframesFor))];
       return {
@@ -186,15 +277,39 @@ export function resolveInstrument(
           .join(", ")}). Available: ${options.join(", ")}.`,
       };
     }
-    const missing = [...new Set(instrument.sources.flatMap((s) => missingFor(s.provider)))];
+    const missing = [...new Set([...instrument.sources.flatMap((s) => missingFor(s.provider)), ...restricted])];
+    const label = (s: InstrumentSource) => catalogEntry(s.provider)?.label ?? s.provider;
+    if (restricted.length) {
+      // A provider IS configured, but its plan does not include this instrument: never select it, and do not call
+      // this "not configured" either. Name the providers that can genuinely serve it.
+      const others = instrument.sources.filter((s) => !restrictedSources.includes(s));
+      const why = restrictedSources
+        .map((s) => {
+          if (s.provider !== "twelvedata") return `${label(s)} cannot serve ${instrument.symbol} on this account (${planRestriction(s, instrument)}).`;
+          const plan = tdPlanLabel();
+          return plan
+            ? `Twelve Data ${plan} does not include commodities, so it is not used for ${instrument.symbol}.`
+            : `Twelve Data is not used for ${instrument.symbol}: ${planRestriction(s, instrument)}.`;
+        })
+        .join(" ");
+      return {
+        ok: false,
+        instrument,
+        reason: "provider_not_supported",
+        missing,
+        message: others.length
+          ? `${why} Configure ${others.map(label).join(" or ")} in Settings → Data Providers${
+              restrictedSources.some((s) => s.provider === "twelvedata") ? " (or run Test connection there if your Twelve Data plan is Grow or higher)" : ""
+            }.`
+          : `${why} No other source is available for it.`,
+      };
+    }
     return {
       ok: false,
       instrument,
       reason: "not_configured",
       missing,
-      message: `No configured provider for this instrument. Configure one in Settings → Data Providers: ${instrument.sources
-        .map((s) => catalogEntry(s.provider)?.label ?? s.provider)
-        .join(" / ")}.`,
+      message: `No configured provider for this instrument. Configure one in Settings → Data Providers: ${instrument.sources.map(label).join(" / ")}.`,
     };
   }
   return {
@@ -210,10 +325,22 @@ export function resolveInstrument(
 function statusForError(err: unknown): FeedStatus {
   if (err instanceof ProviderError) {
     if (err.code === "NOT_CONFIGURED") return "not_configured";
+    if (err.code === "AUTH_FAILED") return "error";
     if (err.code === "RATE_LIMITED") return "rate_limited";
     if (err.code === "NETWORK") return "disconnected";
+    if (err.code === "NOT_SUPPORTED") return "unavailable";
   }
   return "error";
+}
+
+/** The provider's own failure as an API error code (never turned into success). */
+function errorCodeForError(err: unknown): MarketErrorCode {
+  if (err instanceof ProviderError) {
+    if (err.code === "NOT_SUPPORTED") return "PROVIDER_NOT_SUPPORTED";
+    if (err.code === "BAD_REQUEST") return "DATA_UNAVAILABLE";
+    return err.code;
+  }
+  return "INTERNAL";
 }
 
 function emptySeries(instrumentId: string, timeframe: string, note: string, status: FeedStatus): CandleSeries {
@@ -250,14 +377,34 @@ function volumeNote(instrument: Instrument, provider: string): string | undefine
   return undefined;
 }
 
-export async function fetchSeries(params: {
+type SeriesParams = {
   instrumentId: string;
   timeframe: string;
   limit?: number;
   mode?: DataMode;
   provider?: string | null;
   endTime?: number;
-}): Promise<CandleSeries> {
+  /** "low" for background work (alert checks, screeners): metered providers keep credits free for charts. */
+  priority?: "high" | "low";
+};
+
+/**
+ * Candles for one instrument. Never throws: provider failures come back as the provider's status + note, and an
+ * unexpected DEVXTRADES error is logged and returned as status "error" / errorCode INTERNAL for this one request.
+ */
+export async function fetchSeries(params: SeriesParams): Promise<CandleSeries> {
+  try {
+    return await seriesFor(params);
+  } catch (err) {
+    const message = logOnce(`candles for ${params.instrumentId} ${params.timeframe} failed inside DEVXTRADES`, err);
+    return {
+      ...emptySeries(params.instrumentId, params.timeframe, `DEVXTRADES server error while preparing this chart: ${message}. Other instruments are not affected; see the server log.`, "error"),
+      errorCode: "INTERNAL",
+    };
+  }
+}
+
+async function seriesFor(params: SeriesParams): Promise<CandleSeries> {
   const { instrumentId, timeframe, limit = 500 } = params;
   const mode = params.mode ?? defaultDataMode();
   const resolution = resolveInstrument(instrumentId, mode, { preferred: params.provider, timeframe });
@@ -268,13 +415,15 @@ export async function fetchSeries(params: {
         instrumentId,
         timeframe,
         resolution.message + (resolution.missing.length ? ` Missing: ${resolution.missing.join(", ")}.` : ""),
-        resolution.reason === "not_configured" ? "not_configured" : "error",
+        resolutionStatus(resolution.reason),
       ),
+      errorCode: resolutionErrorCode(resolution.reason),
+      noSource: true,
       provider: inst.sources?.[0]?.provider ?? "demo",
       providerSymbol: inst.sources?.[0]?.symbol ?? instrumentId,
       exchange: inst.exchange ?? null,
       alternatives: inst.sources ? alternativesFor(inst) : [],
-      supportedTimeframes: inst.sources ? [...new Set(inst.sources.filter((s) => isProviderConfigured(s.provider)).flatMap(timeframesFor))] : [],
+      supportedTimeframes: inst.sources ? [...new Set(inst.sources.filter((s) => usable(s, inst)).flatMap(timeframesFor))] : [],
     };
   }
   const { adapter, providerSymbol, instrument, source } = resolution;
@@ -308,14 +457,14 @@ export async function fetchSeries(params: {
   }
 
   try {
-    const res = (await adapter.fetchCandles({ providerSymbol, timeframe, limit, endTime: params.endTime })) as {
-      candles: CandleSeries["candles"];
-      exchangeTs: number | null;
-      fromCache?: boolean;
-      fetchedAt?: number;
-    };
-    const status: FeedStatus = res.candles.length ? freshnessStatus(adapter.provider, res.exchangeTs, timeframe) : "error";
+    const res = await adapter.fetchCandles({ providerSymbol, timeframe, limit, endTime: params.endTime, priority: params.priority });
+    const status: FeedStatus = !res.candles.length
+      ? "error"
+      : res.degraded
+        ? res.degraded.status
+        : freshnessStatus(adapter.provider, res.exchangeTs, timeframe);
     const notes: string[] = [];
+    if (res.degraded) notes.push(`Not refreshed: ${res.degraded.message}`);
     if (!res.candles.length) notes.push("Provider returned no candles for this interval.");
     if (HISTORICAL_ONLY.has(adapter.provider)) notes.push(`${source.label ?? adapter.label}: end-of-day reference data, not a live price.`);
     if (res.fromCache && res.fetchedAt) notes.push(`Cached copy fetched ${new Date(res.fetchedAt).toISOString()} (saves free-tier quota).`);
@@ -332,12 +481,15 @@ export async function fetchSeries(params: {
       timeframe,
       candles: res.candles,
       note: notes.length ? notes.join(" ") : undefined,
+      ...(res.candles.length ? {} : { errorCode: "DATA_UNAVAILABLE" as const }),
       ...meta,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Provider request failed";
+    if (!(err instanceof ProviderError)) logOnce(`${adapter.provider} candles for ${instrumentId}`, err);
     return {
       ...emptySeries(instrumentId, timeframe, message, statusForError(err)),
+      errorCode: errorCodeForError(err),
       provider: adapter.provider,
       providerSymbol,
       exchange: instrument.exchange,
@@ -367,43 +519,77 @@ function emptyQuote(instrumentId: string, provider: ProviderId, providerSymbol: 
   };
 }
 
+/**
+ * Quote for one instrument. Never throws (a batch of quotes must not fail because of one instrument): provider
+ * failures come back as the provider's status + note, an unexpected DEVXTRADES error as status "error" / INTERNAL.
+ */
 export async function fetchQuoteFor(
   instrumentId: string,
   mode: DataMode = defaultDataMode(),
   preferred?: string | null,
+  opts: { priority?: "high" | "low" } = {},
 ): Promise<Quote> {
+  try {
+    return await quoteFor(instrumentId, mode, preferred, opts);
+  } catch (err) {
+    const message = logOnce(`quote for ${instrumentId} failed inside DEVXTRADES`, err);
+    return {
+      ...emptyQuote(instrumentId, "demo", instrumentId, "error", `DEVXTRADES server error while preparing this quote: ${message}. Other instruments are not affected; see the server log.`),
+      errorCode: "INTERNAL",
+    };
+  }
+}
+
+async function quoteFor(instrumentId: string, mode: DataMode, preferred: string | null | undefined, opts: { priority?: "high" | "low" }): Promise<Quote> {
   const resolution = resolveInstrument(instrumentId, mode, { preferred });
   if (!resolution.ok) {
     const src = resolution.instrument.sources?.[0];
-    return emptyQuote(
-      instrumentId,
-      src?.provider ?? "demo",
-      src?.symbol ?? instrumentId,
-      resolution.reason === "not_configured" ? "not_configured" : "error",
-      resolution.message,
-    );
+    return {
+      ...emptyQuote(instrumentId, src?.provider ?? "demo", src?.symbol ?? instrumentId, resolutionStatus(resolution.reason), resolution.message),
+      errorCode: resolutionErrorCode(resolution.reason),
+      noSource: true,
+    };
   }
   const { adapter, providerSymbol, instrument, source } = resolution;
   if (mode === "demo") return demoQuote(instrument);
   try {
-    const q = await adapter.fetchQuote(providerSymbol, instrument);
+    const detailed = adapter.fetchQuoteCached
+      ? await adapter.fetchQuoteCached(providerSymbol, instrument, { priority: opts.priority ?? "low" })
+      : null;
+    const q = detailed ? detailed.quote : await adapter.fetchQuote(providerSymbol, instrument);
     const historical = HISTORICAL_ONLY.has(adapter.provider);
+    const notes: string[] = [];
+    if (detailed?.degraded) {
+      notes.push(`Not refreshed: ${detailed.degraded.message} Showing the last real quote, fetched ${new Date(detailed.fetchedAt).toISOString()}.`);
+    } else if (detailed?.fromCache) {
+      notes.push(`Quote fetched ${new Date(detailed.fetchedAt).toISOString()} (shared cache, saves API credits).`);
+    }
+    const status: FeedStatus = detailed?.degraded
+      ? detailed.degraded.status
+      : historical
+        ? "historical"
+        : q.exchangeTs && Date.now() - q.exchangeTs > 300_000
+          ? "stale"
+          : "live";
     return {
       ...q,
       instrumentId,
       provider: adapter.provider,
       providerSymbol,
       exchange: instrument.exchange,
-      receivedAt: Date.now(),
-      status: historical ? "historical" : q.exchangeTs && Date.now() - q.exchangeTs > 300_000 ? "stale" : "live",
-      live: !historical,
+      receivedAt: detailed ? detailed.fetchedAt : Date.now(),
+      status,
+      live: !historical && !detailed?.degraded,
+      note: notes.length ? notes.join(" ") : undefined,
       sourceKind: source.kind,
       sourceLabel: source.label,
       fallbackFrom: resolution.fallbackFrom,
     };
   } catch (err) {
+    if (!(err instanceof ProviderError)) logOnce(`${adapter.provider} quote for ${instrumentId}`, err);
     return {
       ...emptyQuote(instrumentId, adapter.provider, providerSymbol, statusForError(err), err instanceof Error ? err.message : "Quote failed"),
+      errorCode: errorCodeForError(err),
       exchange: instrument.exchange,
       sourceKind: source.kind,
       sourceLabel: source.label,
@@ -433,14 +619,59 @@ export async function fetchDepthFor(instrumentId: string, limit = 20, mode: Data
 }
 
 /** Runs the provider's real connection test (network call with the stored credentials). */
-export async function testProvider(provider: ProviderKey): Promise<{ ok: boolean; message: string; details?: Record<string, unknown> }> {
+/** Outcome categories shown in Settings and by `npm run providers:check`. */
+export type ProviderTestStatus =
+  | "connected"
+  | "not_configured"
+  | "disabled"
+  | "auth_failed"
+  | "rate_limited"
+  | "data_unavailable"
+  | "disconnected";
+
+export interface ProviderTestResult {
+  ok: boolean;
+  status: ProviderTestStatus;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export function testStatusForError(err: unknown): ProviderTestStatus {
+  if (err instanceof ProviderError) {
+    if (err.code === "AUTH_FAILED") return "auth_failed";
+    if (err.code === "NOT_CONFIGURED") return "not_configured";
+    if (err.code === "RATE_LIMITED") return "rate_limited";
+    if (err.code === "NETWORK") return "disconnected";
+  }
+  return "data_unavailable";
+}
+
+/**
+ * Real connection test (Settings → Test connection, `npm run providers:check`). Whatever the provider said, the
+ * returned message never contains a secret credential of that provider (from .env.local, Settings or typed values).
+ */
+export async function testProvider(provider: ProviderKey): Promise<ProviderTestResult> {
+  const result = await runProviderTest(provider);
+  const cfg = getProviderConfig(provider);
+  const secrets = (catalogEntry(provider)?.fields ?? [])
+    .filter((f) => f.secret)
+    .map((f) => cfg.credentials[f.key])
+    .filter((v): v is string => typeof v === "string" && v.length >= 4);
+  const message = secrets.reduce((m, s) => m.split(s).join("••••"), result.message);
+  return { ...result, message };
+}
+
+async function runProviderTest(provider: ProviderKey): Promise<ProviderTestResult> {
   const adapter = ADAPTERS[provider] as MarketDataAdapter & {
     testConnection?: () => Promise<{ ok: boolean; message: string; details?: Record<string, unknown> }>;
   };
   const missing = missingCredentials(provider).filter((m) => !m.includes("disabled"));
-  if (missing.length) return { ok: false, message: `Missing: ${missing.join(", ")}` };
+  if (missing.length) return { ok: false, status: "not_configured", message: `Missing: ${missing.join(", ")}` };
   try {
-    if (adapter.testConnection) return await adapter.testConnection();
+    if (adapter.testConnection) {
+      const r = await adapter.testConnection();
+      return { ...r, status: r.ok ? "connected" : "data_unavailable" };
+    }
     // Keyless exchanges: fetch two real candles for a liquid symbol.
     const probe: Record<string, string> = {
       binance: "BTCUSDT",
@@ -451,13 +682,14 @@ export async function testProvider(provider: ProviderKey): Promise<{ ok: boolean
     };
     const symbol = probe[provider];
     const { candles, exchangeTs } = await adapter.fetchCandles({ providerSymbol: symbol, timeframe: "1m", limit: 2 });
-    if (!candles.length) return { ok: false, message: "Reachable but returned no candles." };
+    if (!candles.length) return { ok: false, status: "data_unavailable", message: "Reachable but returned no candles." };
     const age = exchangeTs ? Math.round((Date.now() - exchangeTs) / 1000) : null;
     return {
       ok: true,
+      status: "connected",
       message: `Reachable. ${symbol} last close ${candles[candles.length - 1].c}${age !== null ? `, data age ${Math.max(0, age)}s` : ""}.`,
     };
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : "Connection test failed" };
+    return { ok: false, status: testStatusForError(err), message: err instanceof Error ? err.message : "Connection test failed" };
   }
 }

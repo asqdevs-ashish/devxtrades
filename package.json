@@ -20,6 +20,8 @@
     "db:migrate": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/db-migrate.mjs",
     "db:backup": "node scripts/db-backup.mjs",
     "vapid": "node scripts/generate-vapid.mjs",
+    "env:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/env-check.mjs",
+    "providers:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/providers-check.mjs",
     "verify": "tsc --noEmit && vitest run"
   },
   "dependencies": {

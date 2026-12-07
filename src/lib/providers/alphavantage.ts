@@ -26,16 +26,31 @@ type AvJson = Record<string, unknown> & {
   "Error Message"?: string;
 };
 
-function detectError(data: AvJson): void {
+/**
+ * Alpha Vantage answers HTTP 200 for everything; errors are in the body. Order matters: the rate-limit texts
+ * ("…1 request per second…", "…25 requests per day…") ALSO mention the premium plans, so they are matched before the
+ * premium-endpoint text. Exported for tests.
+ */
+export function detectAvError(data: AvJson, key?: string): void {
+  // The daily-limit text says "We have detected your API key as <KEY> …": never pass the key on.
+  const clean = (t: unknown) => {
+    let s = String(t).replace(/(api ?key (?:as|is)\s+)\S+/gi, "$1••••");
+    if (key && key.length >= 4) s = s.split(key).join("••••");
+    return s;
+  };
   const info = data.Information ?? data.Note;
-  if (data["Error Message"]) throw new ProviderError("alphavantage", String(data["Error Message"]).slice(0, 240), "BAD_REQUEST");
+  if (data["Error Message"]) {
+    const text = clean(data["Error Message"]);
+    throw new ProviderError("alphavantage", text.slice(0, 240), /apikey|api key/i.test(text) ? "AUTH_FAILED" : "BAD_REQUEST");
+  }
   if (info) {
-    const text = String(info);
-    if (/rate limit|requests per day|premium|frequency/i.test(text)) {
+    const text = clean(info);
+    if (/rate limit|requests per day|per second|sparingly|frequency/i.test(text)) {
       noteUpstreamRateLimit("alphavantage");
-      throw new ProviderError("alphavantage", `Alpha Vantage: ${text.slice(0, 240)}`, /premium/i.test(text) ? "UPSTREAM" : "RATE_LIMITED");
+      throw new ProviderError("alphavantage", `Alpha Vantage rate limit: ${text.slice(0, 240)}`, "RATE_LIMITED");
     }
-    if (/api key|apikey|demo/i.test(text)) throw new ProviderError("alphavantage", text.slice(0, 240), "NOT_CONFIGURED");
+    if (/premium/i.test(text)) throw new ProviderError("alphavantage", `Not available on the free key: ${text.slice(0, 240)}`, "UPSTREAM");
+    if (/api key|apikey|demo/i.test(text)) throw new ProviderError("alphavantage", `Authentication failed: ${text.slice(0, 240)}`, "AUTH_FAILED");
   }
 }
 
@@ -120,7 +135,7 @@ export class AlphaVantageAdapter implements MarketDataAdapter {
     reserveRequest("alphavantage");
     const qs = new URLSearchParams({ ...params, apikey: key });
     const data = await fetchJson<AvJson>(`${BASE}?${qs}`, this.provider, { retries: 0, timeoutMs: 15_000 });
-    detectError(data);
+    detectAvError(data, key);
     markProviderSuccess("alphavantage");
     return data;
   }
@@ -215,10 +230,13 @@ export class AlphaVantageAdapter implements MarketDataAdapter {
     const data = await this.query({ function: "CURRENCY_EXCHANGE_RATE", from_currency: "EUR", to_currency: "USD" });
     const block = data["Realtime Currency Exchange Rate"] as Record<string, string> | undefined;
     const rate = block?.["5. Exchange Rate"];
-    if (!rate) return { ok: false, message: "Key accepted but no exchange rate returned." };
+    if (!rate) return { ok: false, message: "Reachable, but no EUR/USD exchange rate was returned (data unavailable)." };
+    // Verified 2026-12-06: Alpha Vantage serves its free endpoints for ANY non-empty key, so a successful call proves
+    // connectivity, not that the key is genuine. Say so instead of claiming the key was authenticated.
     return {
       ok: true,
-      message: `Key valid. EUR/USD = ${rate} (as of ${block?.["6. Last Refreshed"] ?? "?"} UTC). Free key: 25 requests/day.`,
+      message: `Data received: EUR/USD = ${rate} (as of ${block?.["6. Last Refreshed"] ?? "?"} UTC). Alpha Vantage does not verify keys on free endpoints, so the key itself cannot be confirmed — make sure it was copied exactly. Free key: 25 requests/day.`,
+      details: { keyVerified: false },
     };
   }
 }

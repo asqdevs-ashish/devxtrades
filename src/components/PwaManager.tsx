@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { checkServer } from "@/lib/client/api";
+import { checkServer, type ServerCheck } from "@/lib/client/api";
 import { useOnlineStatus } from "@/hooks/useQuotes";
 import { Icon } from "./icons";
 
@@ -23,7 +23,7 @@ function subscribeDisplayMode(callback: () => void): () => void {
 export function PwaManager() {
   const online = useOnlineStatus();
   const [updateReady, setUpdateReady] = useState<ServiceWorkerRegistration | null>(null);
-  const [serverDown, setServerDown] = useState(false);
+  const [server, setServer] = useState<ServerCheck>({ reachable: true, error: null });
 
   useEffect(() => {
     if ("serviceWorker" in navigator) {
@@ -47,8 +47,8 @@ export function PwaManager() {
   useEffect(() => {
     let cancelled = false;
     const ping = async () => {
-      const ok = await checkServer();
-      if (!cancelled) setServerDown(!ok);
+      const result = await checkServer();
+      if (!cancelled) setServer(result);
     };
     void ping();
     const interval = setInterval(() => void ping(), 60_000);
@@ -58,7 +58,9 @@ export function PwaManager() {
     };
   }, []);
 
-  if (online && !updateReady && !serverDown) return null;
+  const serverDown = !server.reachable;
+  const serverError = server.reachable ? server.error : null;
+  if (online && !updateReady && !serverDown && !serverError) return null;
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-14 z-[70] flex flex-col items-center gap-1 px-2 md:bottom-3">
@@ -67,8 +69,20 @@ export function PwaManager() {
           Offline — cached layout only. Prices are <strong>not</strong> live and are not shown as current.
         </div>
       ) : serverDown ? (
-        <div className="pointer-events-auto rounded-md border border-[var(--down)] bg-[var(--panel)] px-3 py-1.5 text-[11px] text-[var(--down)] shadow-lg">
+        <div
+          data-testid="server-unreachable"
+          title={server.error ?? undefined}
+          className="pointer-events-auto rounded-md border border-[var(--down)] bg-[var(--panel)] px-3 py-1.5 text-[11px] text-[var(--down)] shadow-lg"
+        >
           Cannot reach the DEVXTRADES server — live feeds unavailable.
+        </div>
+      ) : serverError ? (
+        // The server is running and answered, but with an error: say so instead of claiming it is unreachable.
+        <div
+          data-testid="server-error"
+          className="pointer-events-auto max-w-[min(640px,95vw)] rounded-md border border-[var(--warn)] bg-[var(--panel)] px-3 py-1.5 text-[11px] text-[var(--warn)] shadow-lg"
+        >
+          The DEVXTRADES server is running but its status check failed: {serverError}
         </div>
       ) : null}
       {updateReady ? (

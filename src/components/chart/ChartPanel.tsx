@@ -2,27 +2,90 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChartEngine } from "@/lib/chart/engine";
-import type { ChartPoint, Drawing } from "@/lib/chart/types";
+import type { ChartContextInfo, ChartPoint, ChartViewState, DraftProgress, Drawing } from "@/lib/chart/types";
 import { CHART_TYPE_LABELS, type ChartType, type ScaleMode } from "@/lib/chart/types";
 import { TIMEFRAMES } from "@/lib/market/timeframes";
 import { getInstrument } from "@/lib/market/instruments";
-import { DEFAULT_EMAS, buildIndicatorInstances, chartKey, defaultIndicatorConfigs, useAppStore } from "@/store/useAppStore";
+import { buildIndicatorInstances, chartKey, useAppStore } from "@/store/useAppStore";
+import { combineConfigs } from "@/lib/chart/emaProfile";
+import type { FeedStatus } from "@/lib/market/types";
 import { useMarketSeries } from "@/hooks/useMarketSeries";
 import { useStatus } from "@/hooks/useStatus";
 import { useOnlineStatus } from "@/hooks/useQuotes";
+import { useResolvedTheme } from "@/hooks/useTheme";
 import { formatCompact } from "@/lib/market/sessions";
-import { Btn, IconBtn, Select, StatusBadge, Toggle } from "../ui";
+import { Btn, IconBtn, StatusBadge } from "../ui";
 import { PROVIDER_LABELS } from "@/lib/providers/catalog";
-import { DRAWABLE_TYPES, DRAWING_TOOLS, TOOL_GROUPS } from "@/lib/chart/drawings";
+import { DRAWABLE_TYPES, DRAWING_TOOLS, TOOL_GROUPS, TOOL_MAP, VARIABLE_POINTS } from "@/lib/chart/drawings";
 import { downloadCsv } from "@/lib/client/csv";
+import { flushStateSyncNow } from "@/lib/client/serverStorage";
+import type { Alert } from "@/lib/alerts";
+import { toast } from "../toast";
 import { Icon } from "../icons";
 import { SymbolSearch } from "../SymbolSearch";
 import { DrawingToolbar } from "./DrawingToolbar";
 import { IndicatorManager } from "./IndicatorManager";
+import { ChartContextMenu, type MenuEntry } from "./ChartContextMenu";
+import { ChartPreferences } from "./ChartPreferences";
 
 const QUICK_TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1D", "1W"];
+const NO_DRAWINGS: Drawing[] = [];
+
+/** Short feed label for the Go to real-time button (never claims LIVE for a feed that is not live). */
+const FEED_LABEL: Partial<Record<FeedStatus, string>> = {
+  delayed: "DELAYED",
+  historical: "HISTORICAL",
+  rate_limited: "RATE LIMITED",
+  stale: "STALE",
+  closed: "MARKET CLOSED",
+  connecting: "CONNECTING",
+  disconnected: "DISCONNECTED",
+  error: "ERROR",
+  not_configured: "NOT CONFIGURED",
+  unavailable: "UNAVAILABLE",
+  demo: "DEMO",
+};
 
 const DRAWING_TYPES = DRAWABLE_TYPES;
+
+/** Event every chart listens to before the app reloads: flush zoom/scroll so nothing is lost. */
+export const FLUSH_EVENT = "devx:flush";
+
+/** Saves every chart's view and the workspace to SQLite, then reloads the page (latest served build). */
+export async function reloadApplication(): Promise<void> {
+  toast("Saving workspace…", "Symbol, timeframe, zoom, drawings, indicators, panels and theme are kept.", "info");
+  window.dispatchEvent(new Event(FLUSH_EVENT));
+  // Give the store one tick to serialize the flushed views.
+  await new Promise((r) => setTimeout(r, 30));
+  await flushStateSyncNow().catch(() => false);
+  window.location.reload();
+}
+
+/** Wall-clock time for event handlers (kept outside the component so render stays pure). */
+function nowMs(): number {
+  return Date.now();
+}
+
+function draftHint(p: DraftProgress): string {
+  const def = TOOL_MAP.get(p.tool as never);
+  const label = def?.label ?? p.tool;
+  if (p.needed === 0) return `${label}: press and drag to draw`;
+  if (p.needed === VARIABLE_POINTS) {
+    return p.placed === 0
+      ? `${label}: click to add points`
+      : `${label}: ${p.placed} point${p.placed === 1 ? "" : "s"} · double-click or Enter to finish`;
+  }
+  const step = Math.min(p.placed + 1, p.needed);
+  const named: Partial<Record<string, string[]>> = {
+    longPosition: ["entry", "stop loss", "take profit"],
+    shortPosition: ["entry", "stop loss", "take profit"],
+    fibExtension: ["swing A", "swing B", "retracement C"],
+    pitchfork: ["handle", "first reaction", "second reaction"],
+    channel: ["line start", "line end", "channel width"],
+  };
+  const name = named[p.tool]?.[step - 1];
+  return `${label}: click point ${step} of ${p.needed}${name ? ` (${name})` : ""}${p.placed === 0 && p.needed === 2 ? " · or press and drag" : ""}`;
+}
 
 export function ChartPanel({
   slotIndex,
@@ -39,55 +102,71 @@ export function ChartPanel({
   const setSlot = useAppStore((s) => s.setSlot);
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
-  const drawings = useAppStore((s) => s.drawings);
   const setDrawings = useAppStore((s) => s.setDrawings);
-  const indicators = useAppStore((s) => s.indicators);
   const addIndicator = useAppStore((s) => s.addIndicator);
+  const addEma = useAppStore((s) => s.addEma);
   const updateIndicator = useAppStore((s) => s.updateIndicator);
   const removeIndicator = useAppStore((s) => s.removeIndicator);
   const toggleIndicator = useAppStore((s) => s.toggleIndicator);
+  const clearIndicators = useAppStore((s) => s.clearIndicators);
   const toggleFavourite = useAppStore((s) => s.toggleFavourite);
   const undoDrawings = useAppStore((s) => s.undoDrawings);
   const redoDrawings = useAppStore((s) => s.redoDrawings);
   const setPreferredProvider = useAppStore((s) => s.setPreferredProvider);
-  const history = useAppStore((s) => s.drawingHistory);
+  const setChartView = useAppStore((s) => s.setChartView);
+  const upsertAlert = useAppStore((s) => s.upsertAlert);
   const favourites = useAppStore((s) => s.favouriteInstruments);
+  const themeMode = useResolvedTheme();
 
   const activeSlotIndex = useAppStore((s) => s.activeSlot);
   const isActive = activeSlotIndex === slotIndex;
   const slot = slots[slotIndex] ?? slots[0];
   const instrument = getInstrument(slot.instrumentId);
   const key = chartKey(slot.instrumentId, slot.timeframe);
+  // Only this chart's slices (and the global EMA profile) re-render this panel.
+  const drawingsForKey = useAppStore((s) => s.drawings[key]);
+  const chartIndicators = useAppStore((s) => s.indicators[key]);
+  const emaProfile = useAppStore((s) => s.emaProfile);
+  const history = useAppStore((s) => s.drawingHistory[key]);
   const preferredProvider = settings.preferredProviders?.[slot.instrumentId] ?? null;
-  const { candles, series, quote, loading, error, stream, status, reload } = useMarketSeries(
+  const { candles, dataKey, series, quote, loading, refreshing, loadingHistory, error, stream, status, refresh, loadOlder } = useMarketSeries(
     slot.instrumentId,
     slot.timeframe,
     settings.dataMode,
     preferredProvider,
   );
-  const { status: serverStatus } = useStatus(120_000);
+  const { status: serverStatus, refresh: refreshStatus } = useStatus(120_000);
   const online = useOnlineStatus();
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<ChartEngine | null>(null);
-  const pendingDrawings = useRef<Drawing[] | null>(null);
-  const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Chart key of the data the engine is currently showing (views are saved under this key). */
+  const engineKeyRef = useRef<string | null>(null);
+  /** Set by Refresh chart: the next data update moves the chart to the newest candle again (fresh bars included). */
+  const goLiveRef = useRef(false);
   const [tool, setTool] = useState("cursor");
+  const [draft, setDraft] = useState<DraftProgress | null>(null);
+  const [atRealtime, setAtRealtime] = useState(true);
+  /** Open context menu; its entries are built when it opens (in the event), never during render. */
+  const [menu, setMenu] = useState<{ info: ChartContextInfo; entries: MenuEntry[] } | null>(null);
   const [locked, setLocked] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [focusTextFor, setFocusTextFor] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showIndicators, setShowIndicators] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showMobileTools, setShowMobileTools] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   /** Bar replay: when set, only bars [0, replayIndex) are shown and indicators are computed on them (no look-ahead). */
   const [replayIndex, setReplayIndex] = useState<number | null>(null);
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replaySpeed, setReplaySpeed] = useState(500);
 
-  const configs = useMemo(() => indicators[key] ?? defaultIndicatorConfigs(), [indicators, key]);
-  const drawingList = useMemo(() => drawings[key] ?? [], [drawings, key]);
+  /** Global EMAs (same settings on every chart) + this chart's own indicators. Values are computed per chart below. */
+  const configs = useMemo(() => combineConfigs(emaProfile, chartIndicators ?? []), [emaProfile, chartIndicators]);
+  const drawingList = drawingsForKey ?? NO_DRAWINGS;
   const viewCandles = useMemo(
     () => (replayIndex !== null ? candles.slice(0, Math.max(2, Math.min(replayIndex, candles.length))) : candles),
     [candles, replayIndex],
@@ -95,66 +174,69 @@ export function ChartPanel({
   const instances = useMemo(() => buildIndicatorInstances(viewCandles, configs), [viewCandles, configs]);
   const selected = useMemo(() => drawingList.find((d) => d.id === selectedId) ?? null, [drawingList, selectedId]);
 
-  const persistSoon = useCallback(
-    (next: Drawing[]) => {
-      // Creating or deleting an object is one undo step: commit immediately (after any pending drag).
-      // Continuous changes (dragging / resizing) are debounced so a whole drag becomes a single step.
-      const base = pendingDrawings.current ?? useAppStore.getState().drawings[key] ?? [];
-      if (next.length !== base.length) {
-        if (persistTimer.current) {
-          clearTimeout(persistTimer.current);
-          persistTimer.current = null;
-        }
-        if (pendingDrawings.current) setDrawings(key, pendingDrawings.current);
-        pendingDrawings.current = null;
-        setDrawings(key, next);
-        return;
-      }
-      pendingDrawings.current = next;
-      if (persistTimer.current) return;
-      persistTimer.current = setTimeout(() => {
-        persistTimer.current = null;
-        if (pendingDrawings.current) setDrawings(key, pendingDrawings.current);
-        pendingDrawings.current = null;
-      }, 350);
+  /** Commit a drawing list as one undo step (immediately persisted: localStorage now, SQLite debounced). */
+  const commitDrawings = useCallback(
+    (next: Drawing[], coalesce?: string) => {
+      setDrawings(key, next, coalesce ? { coalesce } : undefined);
     },
     [key, setDrawings],
   );
 
   const handlers = useRef<{
-    onDrawingsChange: (next: Drawing[]) => void;
+    onDrawingsChange: (next: Drawing[], commit: boolean) => void;
     onSelectionChange: (id: string | null) => void;
     onHover: (info: { candle: { t: number } } | null) => void;
+    onViewStateChange: (view: ChartViewState) => void;
+    onPaneWeightsChange: (w: Record<string, number>) => void;
+    onNeedHistory: (oldest: number) => void;
+    onContextMenu: (info: ChartContextInfo) => void;
   }>({
+    onContextMenu: () => undefined,
     onDrawingsChange: () => undefined,
     onSelectionChange: () => undefined,
     onHover: () => undefined,
+    onViewStateChange: () => undefined,
+    onPaneWeightsChange: () => undefined,
+    onNeedHistory: () => undefined,
   });
 
   useEffect(() => {
-    handlers.current.onDrawingsChange = persistSoon;
+    handlers.current.onDrawingsChange = (next, commit) => {
+      // Intermediate drag frames stay inside the engine; only the finished action becomes state + one undo step.
+      if (commit) commitDrawings(next);
+    };
     handlers.current.onSelectionChange = setSelectedId;
     handlers.current.onHover = (info) => onHoverTime?.(info ? info.candle.t : null);
-  }, [persistSoon, onHoverTime]);
+    handlers.current.onViewStateChange = (view) => {
+      if (engineKeyRef.current) setChartView(engineKeyRef.current, view);
+    };
+    handlers.current.onPaneWeightsChange = (w) => updateSettings({ paneWeights: w });
+    handlers.current.onNeedHistory = (oldest) => {
+      if (replayIndex === null) loadOlder(oldest);
+    };
+  }, [commitDrawings, onHoverTime, setChartView, updateSettings, loadOlder, replayIndex]);
 
   // Create the engine once per canvas.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const st = useAppStore.getState().settings;
     const engine = new ChartEngine(
       canvas,
       {
-        chartType: settings.chartType,
-        scaleMode: settings.scaleMode,
-        showGrid: settings.showGrid,
-        showVolume: settings.showVolume,
-        showSessions: settings.showSessions,
-        showVolumeProfile: settings.showVolumeProfile,
-        themeMode: settings.theme,
+        chartType: st.chartType,
+        scaleMode: st.scaleMode,
+        showGrid: st.showGrid,
+        showVolume: st.showVolume,
+        showSessions: st.showSessions,
+        showVolumeProfile: st.showVolumeProfile,
+        themeMode: document.documentElement.classList.contains("light") ? "light" : "dark",
         precision: instrument?.pricePrecision ?? 2,
+        drawingMode: st.drawingMode ?? "return",
+        paneWeights: st.paneWeights ?? {},
         risk: {
-          accountBalance: settings.accountBalance,
-          riskPercent: settings.riskPercent,
+          accountBalance: st.accountBalance,
+          riskPercent: st.riskPercent,
           accountCurrency: "USD",
         },
       },
@@ -166,18 +248,41 @@ export function ChartPanel({
       },
       {
         onHover: (info) => handlers.current.onHover(info ? { candle: info.candle } : null),
-        onDrawingsChange: (next) => handlers.current.onDrawingsChange(next),
+        onDrawingsChange: (next, commit) => handlers.current.onDrawingsChange(next, commit),
         onSelectionChange: (id) => handlers.current.onSelectionChange(id),
+        onToolChange: (t) => setTool(t),
+        onDraftChange: (p) => setDraft(p),
+        onRealtimeChange: (v) => setAtRealtime(v),
+        onViewStateChange: (v) => handlers.current.onViewStateChange(v),
+        onPaneWeightsChange: (w) => handlers.current.onPaneWeightsChange(w),
+        onContextMenu: (info) => handlers.current.onContextMenu(info),
+        onRequestText: (d) => setFocusTextFor(d.id),
+        onNeedHistory: (t) => handlers.current.onNeedHistory(t),
       },
     );
     engineRef.current = engine;
+    const charts = ((window as unknown as { __devx?: Record<string, unknown> }).__devx ??= {}) as { charts?: Record<number, ChartEngine> };
+    charts.charts = { ...(charts.charts ?? {}), [slotIndex]: engine };
     return () => {
       engine.destroy();
       engineRef.current = null;
-      if (persistTimer.current) clearTimeout(persistTimer.current);
-      if (pendingDrawings.current) setDrawings(key, pendingDrawings.current);
+      if (charts.charts) delete charts.charts[slotIndex];
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Flush the debounced view state before reloads / tab close / Reload Application.
+  useEffect(() => {
+    const flush = () => engineRef.current?.flushViewState();
+    const onVisibility = () => document.visibilityState === "hidden" && flush();
+    window.addEventListener(FLUSH_EVENT, flush);
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener(FLUSH_EVENT, flush);
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   useEffect(() => {
@@ -190,9 +295,11 @@ export function ChartPanel({
       showVolumeProfile: settings.showVolumeProfile,
       drawingsVisible: !hidden,
       drawingsLocked: locked,
-      themeMode: settings.theme,
+      themeMode,
       precision: instrument?.pricePrecision ?? 2,
       magnet: settings.magnet,
+      drawingMode: settings.drawingMode ?? "return",
+      paneWeights: settings.paneWeights ?? {},
       risk: {
         accountBalance: settings.accountBalance,
         riskPercent: settings.riskPercent,
@@ -202,11 +309,14 @@ export function ChartPanel({
         quoteCurrency: instrument?.quote,
       },
     });
-  }, [settings, hidden, locked, instrument]);
+  }, [settings, hidden, locked, instrument, themeMode]);
 
+  // Data → engine. A symbol/timeframe switch first saves the old chart's view, clears the canvas, and restores the
+  // saved view of the new chart when its candles arrive. Ticks on the same chart never reset the view.
   useEffect(() => {
-    if (!viewCandles.length) return;
-    engineRef.current?.setData(viewCandles, {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const meta = {
       symbol: instrument?.symbol,
       timeframe: slot.timeframe,
       precision: instrument?.pricePrecision ?? 2,
@@ -217,9 +327,21 @@ export function ChartPanel({
       live: series?.live,
       exchangeTs: series?.exchangeTs,
       receivedAt: series?.receivedAt,
-    });
+    };
+    if (engineKeyRef.current !== key) {
+      engine.flushViewState();
+      engineKeyRef.current = key;
+      engine.setPendingView(useAppStore.getState().chartViews[key] ?? null);
+      engine.setData([], meta);
+    }
+    if (!dataKey || !viewCandles.length) return;
+    engine.setData(viewCandles, meta);
+    if (goLiveRef.current) {
+      goLiveRef.current = false;
+      engine.scrollToRealtime();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewCandles, slot.timeframe, slot.instrumentId, instrument?.symbol]);
+  }, [viewCandles, dataKey, key, instrument?.symbol]);
 
   // Replay playback timer.
   useEffect(() => {
@@ -236,6 +358,12 @@ export function ChartPanel({
     }, replaySpeed);
     return () => clearInterval(t);
   }, [replayIndex, replayPlaying, replaySpeed, candles.length]);
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFs);
+    return () => document.removeEventListener("fullscreenchange", onFs);
+  }, []);
 
   const exportCsv = () => {
     const visible = instances.filter((i) => i.visible);
@@ -268,35 +396,22 @@ export function ChartPanel({
     engineRef.current?.setSyncedTime(syncedTime ?? null);
   }, [syncedTime]);
 
-  const flushPending = useCallback(() => {
-    if (persistTimer.current) {
-      clearTimeout(persistTimer.current);
-      persistTimer.current = null;
-    }
-    if (pendingDrawings.current) {
-      setDrawings(key, pendingDrawings.current);
-      pendingDrawings.current = null;
-    }
-  }, [key, setDrawings]);
+  const undo = useCallback(() => undoDrawings(key), [undoDrawings, key]);
+  const redo = useCallback(() => redoDrawings(key), [redoDrawings, key]);
 
-  const undo = useCallback(() => {
-    flushPending();
-    undoDrawings(key);
-  }, [flushPending, undoDrawings, key]);
-
-  const redo = useCallback(() => {
-    flushPending();
-    redoDrawings(key);
-  }, [flushPending, redoDrawings, key]);
-
-  const canUndo = Boolean(history[key]?.past.length);
-  const canRedo = Boolean(history[key]?.future.length);
+  const canUndo = Boolean(history?.past.length);
+  const canRedo = Boolean(history?.future.length);
 
   useEffect(() => {
     if (!isActive) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        engineRef.current?.resetView();
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
       if (k === "z" && !e.shiftKey) {
@@ -329,23 +444,15 @@ export function ChartPanel({
   const precision = instrument?.pricePrecision ?? 2;
   const isFav = favourites.includes(slot.instrumentId);
 
+  /** EMAs are global: adding one here adds it to every chart (a duplicate length + source is refused). */
   const handleAddIndicator = (indicatorId: string) => {
-    if (indicatorId === "__ema") {
-      const len = 34;
-      addIndicator(key, "ema");
-      const created = useAppStore.getState().indicators[key] ?? [];
-      const last = created[created.length - 1];
-      if (last) updateIndicator(key, last.id, { params: { ...last.params, length: len } });
-      return;
-    }
-    const match = /^__ema_(\d+)$/.exec(indicatorId);
-    if (match) {
-      const length = Number(match[1]);
-      addIndicator(key, "ema");
-      const created = useAppStore.getState().indicators[key] ?? [];
-      const last = created[created.length - 1];
-      const color = DEFAULT_EMAS.find((e) => e.length === length)?.color ?? "#38bdf8";
-      if (last) updateIndicator(key, last.id, { params: { ...last.params, length }, colors: { ma: color } });
+    if (indicatorId === "ema") {
+      const used = new Set(emaProfile.emas.filter((e) => e.source === "close").map((e) => e.length));
+      let length = 20;
+      while (used.has(length) && length < 1000) length++;
+      const res = addEma({ length }, key);
+      if (res.ok) toast(`EMA ${length} added`, "Global EMA: shown on every chart", "up");
+      else toast("EMA not added", res.reason, "info");
       return;
     }
     addIndicator(key, indicatorId);
@@ -367,12 +474,202 @@ export function ChartPanel({
     else el.requestFullscreen?.().catch(() => undefined);
   };
 
+  /**
+   * Refresh chart = return to live:
+   * 1. jump to the newest candle already loaded and resume live follow (instant, also works offline),
+   * 2. refetch the latest candles + quote + provider status and reconnect a dropped stream (no duplicate socket),
+   * 3. once the fresh candles are applied, the newest one sits at the right edge with the normal right margin.
+   * Zoom (bar spacing), timeframe, indicators, EMAs, drawings, theme and panels are untouched. Never "fit all data".
+   */
+  const refreshChart = useCallback(async () => {
+    setReplayIndex(null);
+    setReplayPlaying(false);
+    engineRef.current?.scrollToRealtime();
+    goLiveRef.current = true;
+    const res = await refresh();
+    refreshStatus();
+    engineRef.current?.scrollToRealtime();
+    // Fresh candles are applied on the next render; the data effect consumes the flag. Never keep it armed for long,
+    // so a later tick can not pull the user back to live after they panned away again.
+    setTimeout(() => {
+      goLiveRef.current = false;
+    }, 2500);
+    if (res.ok) {
+      const liveNow = res.status === "live";
+      toast(
+        liveNow ? "Chart refreshed · live" : "Chart refreshed",
+        liveNow
+          ? `Jumped to the newest candle and following live (${res.bars} bars from ${res.provider ?? "provider"}). Zoom, indicators and drawings kept.`
+          : `Showing the latest available candle (feed: ${FEED_LABEL[res.status ?? "connecting"] ?? res.status}). Zoom, indicators and drawings kept.`,
+        liveNow ? "up" : "info",
+      );
+    } else {
+      toast("Refresh failed", `${res.error ?? "Provider did not answer"}. Showing the latest cached candle; your chart settings are unchanged.`, "down");
+    }
+  }, [refresh, refreshStatus]);
+
+  const goToRealtime = () => engineRef.current?.scrollToRealtime();
+
+  const lastPrice = candles[candles.length - 1]?.c ?? null;
+  const addPriceAlert = (level: number) => {
+    if (!instrument) return;
+    const above = lastPrice === null || level >= lastPrice;
+    const createdAt = nowMs();
+    const alert: Alert = {
+      id: `al_${createdAt}`,
+      name: `${instrument.symbol} crosses ${above ? "above" : "below"} ${level.toFixed(precision)}`,
+      instrumentId: slot.instrumentId,
+      symbol: instrument.symbol,
+      timeframe: slot.timeframe,
+      root: {
+        id: "alert-root",
+        logic: "AND",
+        items: [{ id: "r1", left: { kind: "price", field: "close" }, op: above ? "crosses_above" : "crosses_below", right: { kind: "constant", value: Number(level.toFixed(precision)) } }],
+      },
+      channels: ["in_app", ...(settings.notificationsEnabled ? (["browser"] as const) : [])],
+      enabled: true,
+      createdAt,
+      lastTriggeredAt: null,
+      triggerCount: 0,
+      cooldownMs: 5 * 60_000,
+      expiresAt: null,
+    };
+    upsertAlert(alert);
+    toast("Alert created", `${alert.name} · checked by the server every 30s`, "info");
+  };
+
+  const menuEntries = (info: ChartContextInfo): MenuEntry[] => {
+    // Read the engine only when an item is chosen (never during render).
+    const engine = { current: () => engineRef.current };
+    const level = info.price ?? lastPrice;
+    const atTime = info.time ?? candles[candles.length - 1]?.t ?? null;
+    const at: ChartPoint | null = level !== null && atTime !== null ? { time: atTime, price: level } : null;
+    const drawing = info.drawingId ? drawingList.find((d) => d.id === info.drawingId) ?? null : null;
+    const entries: MenuEntry[] = [];
+    if (drawing) {
+      const label = TOOL_MAP.get(drawing.type)?.label ?? drawing.type;
+      entries.push({ heading: label });
+      if (["text", "note", "callout", "priceLabel", "horizontal", "trendline", "rectangle"].includes(drawing.type)) {
+        entries.push({ id: "edit-text", label: "Edit text…", icon: "text", onSelect: () => setFocusTextFor(drawing.id) });
+      }
+      entries.push(
+        { id: "duplicate", label: "Duplicate", icon: "copy", onSelect: () => engine.current()?.duplicateSelected() },
+        {
+          id: "lock",
+          label: drawing.locked ? "Unlock" : "Lock",
+          icon: "lock",
+          onSelect: () => commitDrawings(drawingList.map((d) => (d.id === drawing.id ? { ...d, locked: !d.locked } : d))),
+        },
+        {
+          id: "hide",
+          label: "Hide",
+          icon: "eye",
+          onSelect: () => commitDrawings(drawingList.map((d) => (d.id === drawing.id ? { ...d, hidden: true } : d))),
+        },
+        {
+          id: "delete-drawing",
+          label: "Delete drawing",
+          icon: "trash",
+          shortcut: "Del",
+          danger: true,
+          onSelect: () => {
+            commitDrawings(drawingList.filter((d) => d.id !== drawing.id));
+            setSelectedId(null);
+          },
+        },
+        "separator",
+      );
+    }
+    entries.push(
+      { id: "refresh", label: "Refresh chart", icon: "refresh", onSelect: () => void refreshChart() },
+      { id: "reload", label: "Reload application", icon: "power", onSelect: () => void reloadApplication() },
+      "separator",
+      { id: "reset", label: "Reset chart view", icon: "reset", shortcut: "Alt+R", onSelect: () => engine.current()?.resetView() },
+      { id: "autoscale", label: "Auto scale (fit prices)", icon: "autoScale", onSelect: () => engine.current()?.autoScale() },
+      { id: "fit", label: "Fit all data", icon: "fit", onSelect: () => engine.current()?.fitContent() },
+      { id: "zoom-in", label: "Zoom in", icon: "zoomIn", shortcut: "+", onSelect: () => engine.current()?.zoomBy(1.25) },
+      { id: "zoom-out", label: "Zoom out", icon: "zoomOut", shortcut: "−", onSelect: () => engine.current()?.zoomBy(0.8) },
+    );
+    entries.push({
+      id: "realtime",
+      label: atRealtime ? "Go to real-time (already following)" : "Go to real-time",
+      icon: "realtime",
+      shortcut: "End",
+      disabled: atRealtime,
+      onSelect: goToRealtime,
+    });
+    entries.push("separator");
+    if (level !== null) {
+      entries.push({ id: "add-alert", label: `Add alert at ${level.toFixed(precision)}`, icon: "bell", onSelect: () => addPriceAlert(level) });
+    }
+    if (at) {
+      entries.push(
+        { id: "add-hline", label: `Add horizontal line at ${at.price.toFixed(precision)}`, icon: "hline", onSelect: () => engine.current()?.addDrawing("horizontal", [at]) },
+        { id: "add-vline", label: "Add vertical line here", icon: "vline", onSelect: () => engine.current()?.addDrawing("vertical", [at]) },
+      );
+    }
+    if (drawingList.length || configs.length) entries.push("separator");
+    if (drawingList.length) {
+      entries.push({
+        id: "remove-drawings",
+        label: `Remove all drawings (${drawingList.length})`,
+        icon: "trash",
+        danger: true,
+        onSelect: () => {
+          commitDrawings([]);
+          setSelectedId(null);
+          toast("Drawings removed", "Undo with Ctrl+Z", "info");
+        },
+      });
+    }
+    if (configs.length) {
+      const emaCount = emaProfile.emas.length;
+      entries.push({
+        id: "remove-indicators",
+        label: `Remove all indicators (${configs.length})${emaCount ? " · EMAs on every chart" : ""}`,
+        icon: "layers",
+        danger: true,
+        onSelect: () => {
+          clearIndicators(key);
+          toast("Indicators removed", emaCount ? "Global EMAs were removed from every chart. Undo with Ctrl+Z" : "Undo with Ctrl+Z", "info");
+        },
+      });
+    }
+    entries.push(
+      "separator",
+      { id: "settings", label: "Chart settings…", icon: "sliders", onSelect: () => setShowSettings(true) },
+      { id: "fullscreen", label: isFullscreen ? "Exit fullscreen" : "Fullscreen", icon: "maximize", onSelect: fullscreen },
+    );
+    return entries;
+  };
+
+  const openMenu = (info: ChartContextInfo) => setMenu({ info, entries: menuEntries(info) });
+  // The engine's right-click / long-press callback always opens the menu with this render's state.
+  useEffect(() => {
+    handlers.current.onContextMenu = openMenu;
+  });
+
+  const openOverflowMenu = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    openMenu({ clientX: r.left, clientY: r.bottom + 4, price: null, time: null, paneId: null, drawingId: null, region: "plot" });
+  };
+
   const timeframeOptions = TIMEFRAMES.map((t) => ({ value: t.id, label: t.label }));
   const effectiveStatus = !online ? "disconnected" : status;
-  const notConfigured = status === "not_configured" && online;
+  // NOT CONFIGURED (no key yet) and UNAVAILABLE (a configured provider's plan does not include it) both explain why
+  // there is no data and where to fix it; neither is a server connection problem.
+  const notConfigured = (status === "not_configured" || status === "unavailable") && online;
+  const updateSelectedDrawing = (patch: Partial<Drawing>) => {
+    if (!selectedId) return;
+    const list = useAppStore.getState().drawings[key] ?? [];
+    commitDrawings(
+      list.map((d) => (d.id === selectedId ? { ...d, ...patch } : d)),
+      `prop:${selectedId}:${Object.keys(patch).join(",")}${patch.style ? `:${Object.keys(patch.style).join(",")}` : ""}`,
+    );
+  };
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" ref={wrapRef}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--bg)]" ref={wrapRef}>
       {/* Header */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border)] bg-[var(--panel)] px-2 py-1.5">
         <button
@@ -414,7 +711,9 @@ export function ChartPanel({
           </span>
         ) : null}
         <div className="ml-auto flex items-center gap-2">
-          <StatusBadge status={effectiveStatus} detail={series?.note} />
+          <span data-testid={`feed-status-${slotIndex}`} data-status={effectiveStatus} className="contents">
+            <StatusBadge status={effectiveStatus} detail={series?.note} />
+          </span>
           {series?.sourceLabel ? (
             <span
               className="hidden max-w-[260px] truncate text-[10px] text-[var(--text-muted)] lg:inline"
@@ -433,43 +732,64 @@ export function ChartPanel({
               aria-label="Data source"
               title="Data source for this instrument"
             >
-              <option value="">Source: auto ({series?.provider ?? "…"})</option>
+              <option value="">Source: auto ({series?.noSource ? "none available" : series?.provider ?? "…"})</option>
               {alternatives.map((a) => (
-                <option key={a.provider} value={a.provider} disabled={!a.ready}>
+                <option key={a.provider} value={a.provider} disabled={!a.ready} title={a.notSupported}>
                   {PROVIDER_LABELS[a.provider] ?? a.provider} · {a.kind}
-                  {a.ready ? "" : " (not configured)"}
+                  {a.ready ? "" : a.notSupported ? " (not on this plan)" : " (not configured)"}
                 </option>
               ))}
             </select>
           ) : (
-            <span className="hidden text-[10px] text-[var(--text-muted)] md:inline">{series?.provider?.toUpperCase()}</span>
+            <span className="hidden text-[10px] text-[var(--text-muted)] md:inline">{series?.noSource ? "NO SOURCE" : series?.provider?.toUpperCase()}</span>
           )}
           {stream?.status === "reconnecting" ? (
             <span className="text-[10px]" style={{ color: "var(--warn)" }}>
               reconnecting…
             </span>
           ) : null}
-          <IconBtn name="refresh" label="Reload candles" size={13} onClick={reload} />
+          <button
+            type="button"
+            className={`tool-grid-btn ${refreshing ? "spin" : ""}`}
+            title="Refresh chart: fetch the latest data, jump to the newest candle and follow live (keeps zoom, EMAs, indicators, drawings)"
+            aria-label="Refresh chart"
+            onClick={() => void refreshChart()}
+            disabled={refreshing}
+          >
+            <Icon name="refresh" size={13} />
+          </button>
           <IconBtn name="camera" label="Save chart image" size={13} onClick={screenshot} />
-          <IconBtn name="download" label="Export candles + indicators (CSV)" size={13} onClick={exportCsv} disabled={!candles.length} />
-          <IconBtn
-            name="play"
-            label={replayIndex === null ? "Bar replay" : "Exit bar replay"}
-            size={13}
-            active={replayIndex !== null}
-            onClick={() => {
-              if (replayIndex === null) {
-                setReplayIndex(Math.max(30, candles.length - 150));
-                setReplayPlaying(false);
-              } else {
-                setReplayIndex(null);
-                setReplayPlaying(false);
-              }
-            }}
-            disabled={candles.length < 40}
-          />
-          <IconBtn name="settings" label="Chart settings" size={13} onClick={() => setShowSettings((v) => !v)} />
+          <span className="hidden sm:contents">
+            <IconBtn name="download" label="Export candles + indicators (CSV)" size={13} onClick={exportCsv} disabled={!candles.length} />
+            <IconBtn
+              name="play"
+              label={replayIndex === null ? "Bar replay" : "Exit bar replay"}
+              size={13}
+              active={replayIndex !== null}
+              onClick={() => {
+                if (replayIndex === null) {
+                  setReplayIndex(Math.max(30, candles.length - 150));
+                  setReplayPlaying(false);
+                } else {
+                  setReplayIndex(null);
+                  setReplayPlaying(false);
+                }
+              }}
+              disabled={candles.length < 40}
+            />
+          </span>
+          <IconBtn name="settings" label="Chart settings" size={13} onClick={() => setShowSettings(true)} />
           <IconBtn name="maximize" label="Fullscreen" size={13} onClick={fullscreen} />
+          <button
+            type="button"
+            className="tool-grid-btn"
+            title="More chart actions"
+            aria-label="More chart actions"
+            aria-haspopup="menu"
+            onClick={(e) => openOverflowMenu(e.currentTarget)}
+          >
+            <Icon name="more" size={14} />
+          </button>
         </div>
       </div>
 
@@ -501,17 +821,17 @@ export function ChartPanel({
             aria-label="More timeframes"
           >
             <option value="">More…</option>
-            {TIMEFRAMES.map((t) => (
-              <option key={t.id} value={t.id} disabled={tfDisabled(t.id)}>
+            {timeframeOptions.map((t) => (
+              <option key={t.value} value={t.value} disabled={tfDisabled(t.value)}>
                 {t.label}
-                {tfDisabled(t.id) ? " (n/a)" : ""}
+                {tfDisabled(t.value) ? " (n/a)" : ""}
               </option>
             ))}
           </select>
         </div>
         <div className="mx-1 h-4 w-px bg-[var(--border)]" />
-        <IconBtn name="undo" label="Undo drawing (Ctrl+Z)" size={14} onClick={undo} disabled={!canUndo} />
-        <IconBtn name="redo" label="Redo drawing (Ctrl+Y)" size={14} onClick={redo} disabled={!canRedo} />
+        <IconBtn name="undo" label="Undo drawing or indicator change (Ctrl+Z)" size={14} onClick={undo} disabled={!canUndo} />
+        <IconBtn name="redo" label="Redo drawing or indicator change (Ctrl+Y)" size={14} onClick={redo} disabled={!canRedo} />
         <div className="mx-1 h-4 w-px bg-[var(--border)]" />
         <button
           className="btn gap-1"
@@ -522,7 +842,7 @@ export function ChartPanel({
           <span className="rounded bg-[var(--chip)] px-1 text-[10px]">{configs.length}</span>
         </button>
         <select
-          className="input py-1 text-[11px]"
+          className="input hidden py-1 text-[11px] sm:block"
           style={{ width: 124 }}
           value={settings.chartType}
           onChange={(e) => updateSettings({ chartType: e.target.value as ChartType })}
@@ -535,7 +855,7 @@ export function ChartPanel({
           ))}
         </select>
         <select
-          className="input py-1 text-[11px]"
+          className="input hidden py-1 text-[11px] sm:block"
           style={{ width: 88 }}
           value={settings.scaleMode}
           onChange={(e) => updateSettings({ scaleMode: e.target.value as ScaleMode })}
@@ -566,43 +886,19 @@ export function ChartPanel({
           >
             Vol profile
           </button>
-          <button className="btn md:hidden" onClick={() => setShowMobileTools(true)}>
+          <button className={`btn md:hidden ${tool !== "cursor" ? "btn-active" : ""}`} onClick={() => setShowMobileTools(true)}>
             <Icon name="pencil" size={13} /> Draw
           </button>
         </div>
       </div>
 
-      {showSettings ? (
-        <div className="flex flex-wrap items-center gap-4 border-b border-[var(--border)] bg-[var(--panel-2)] px-3 py-2">
-          <Toggle checked={settings.showGrid} onChange={(v) => updateSettings({ showGrid: v })} label="Grid" />
-          <Toggle checked={settings.showVolume} onChange={(v) => updateSettings({ showVolume: v })} label="Volume pane" />
-          <Toggle
-            checked={settings.showSessions}
-            onChange={(v) => updateSettings({ showSessions: v })}
-            label="Session overlay"
-          />
-          <Toggle
-            checked={settings.showVolumeProfile}
-            onChange={(v) => updateSettings({ showVolumeProfile: v })}
-            label="Volume profile"
-          />
-          <Toggle checked={locked} onChange={setLocked} label="Lock drawings" />
-          <Toggle checked={hidden} onChange={setHidden} label="Hide drawings" />
-          <label className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-            Timeframe
-            <Select
-              value={slot.timeframe}
-              onChange={(v) => setSlot(slotIndex, { timeframe: v })}
-              options={timeframeOptions}
-              className="w-[90px]"
-            />
-          </label>
-        </div>
-      ) : null}
-
       {notConfigured ? (
-        <div className="border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--warn)_10%,transparent)] px-3 py-1.5 text-[11px] text-[var(--warn)]">
-          {error ?? "No provider configured for this instrument."}{" "}
+        <div
+          data-testid="chart-provider-message"
+          data-status={status}
+          className="border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--warn)_10%,transparent)] px-3 py-1.5 text-[11px] text-[var(--warn)]"
+        >
+          {error ?? (status === "unavailable" ? "No configured provider offers this instrument." : "No provider configured for this instrument.")}{" "}
           <a className="underline" href="/settings">
             Settings → Data providers
           </a>
@@ -678,12 +974,10 @@ export function ChartPanel({
             onToggleMagnet={() => updateSettings({ magnet: !settings.magnet })}
             drawings={drawingList}
             onUpdateDrawing={(id, patch) => {
-              flushPending();
-              setDrawings(key, drawingList.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+              commitDrawings(drawingList.map((d) => (d.id === id ? { ...d, ...patch } : d)));
             }}
             onDeleteDrawing={(id) => {
-              flushPending();
-              setDrawings(key, drawingList.filter((d) => d.id !== id));
+              commitDrawings(drawingList.filter((d) => d.id !== id));
               if (selectedId === id) setSelectedId(null);
             }}
             onSelectDrawing={(id) => {
@@ -691,20 +985,24 @@ export function ChartPanel({
               engineRef.current?.select(id);
             }}
             onClearAll={() => {
-              flushPending();
-              setDrawings(key, []);
+              commitDrawings([]);
               setSelectedId(null);
             }}
           />
         </div>
-        <div className="relative min-h-0 min-w-0 flex-1">
-          <canvas ref={canvasRef} className="block h-full w-full touch-none" aria-label="Price chart" />
-          {loading ? (
+        <div className="chart-surface group/chart relative min-h-0 min-w-0 flex-1" data-testid={`chart-surface-${slotIndex}`}>
+          <canvas ref={canvasRef} className="block h-full w-full touch-none" aria-label="Price chart" data-tool={tool} data-realtime={atRealtime ? "1" : "0"} />
+          {loading || (!dataKey && !error) ? (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[var(--bg)]/40 text-[11px] text-[var(--text-muted)]">
               Loading candles…
             </div>
           ) : null}
-          {!loading && !candles.length ? (
+          {loadingHistory ? (
+            <div className="pointer-events-none absolute left-3 top-10 rounded bg-[var(--panel)]/90 px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+              Loading older bars…
+            </div>
+          ) : null}
+          {!loading && dataKey && !candles.length ? (
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-center">
               <p className="text-[12px] text-[var(--text-dim)]">No candles available</p>
               <p className="max-w-sm text-[11px] text-[var(--text-muted)]">
@@ -712,10 +1010,64 @@ export function ChartPanel({
               </p>
             </div>
           ) : null}
+          {draft ? (
+            <div className="draft-hint" role="status" data-testid="draft-hint">
+              <span>{draftHint(draft)}</span>
+              <span className="text-[var(--text-muted)]">Esc / right-click to cancel</span>
+            </div>
+          ) : null}
+
+          {/* Navigation controls (TradingView-style, appear on hover; always keyboard reachable). */}
+          <div className="chart-nav" role="toolbar" aria-label="Chart navigation">
+            <button className="chart-nav-btn" title="Zoom out (−)" aria-label="Zoom out" onClick={() => engineRef.current?.zoomBy(0.8)}>
+              <Icon name="minus" size={14} />
+            </button>
+            <button className="chart-nav-btn" title="Zoom in (+)" aria-label="Zoom in" onClick={() => engineRef.current?.zoomBy(1.25)}>
+              <Icon name="plus" size={14} />
+            </button>
+            <button className="chart-nav-btn" title="Fit all data" aria-label="Fit content" onClick={() => engineRef.current?.fitContent()}>
+              <Icon name="fit" size={14} />
+            </button>
+            <button className="chart-nav-btn" title="Auto scale prices" aria-label="Auto scale" onClick={() => engineRef.current?.autoScale()}>
+              <Icon name="autoScale" size={14} />
+            </button>
+            <button className="chart-nav-btn" title="Reset chart view (Alt+R)" aria-label="Reset chart view" onClick={() => engineRef.current?.resetView()}>
+              <Icon name="reset" size={14} />
+            </button>
+            <button
+              className="chart-nav-btn"
+              title={atRealtime ? "Already at the newest candle (following live)" : "Scroll to the newest candle and follow live"}
+              aria-label="Scroll to latest bar"
+              disabled={atRealtime}
+              onClick={goToRealtime}
+            >
+              <Icon name="realtime" size={14} />
+            </button>
+          </div>
+          {!atRealtime ? (
+            <button
+              className={`realtime-btn ${effectiveStatus === "live" ? "" : "realtime-btn-warn"}`}
+              title={
+                effectiveStatus === "live"
+                  ? "Go to the newest candle and follow live (End). Zoom, timeframe, EMAs, indicators and drawings are kept."
+                  : `Go to the newest available candle. The feed is ${FEED_LABEL[effectiveStatus] ?? effectiveStatus}: this is not a live price.`
+              }
+              aria-label="Go to real-time"
+              data-testid="go-realtime"
+              data-feed={effectiveStatus}
+              onClick={goToRealtime}
+            >
+              <Icon name="realtime" size={14} />
+              <span>{effectiveStatus === "live" ? "Go to real-time" : `Go to latest · ${FEED_LABEL[effectiveStatus] ?? effectiveStatus}`}</span>
+            </button>
+          ) : null}
+
           {selected ? (
             <DrawingInspector
               drawing={selected}
-              onUpdate={(patch) => engineRef.current?.updateSelected(patch)}
+              autoFocusText={focusTextFor === selected.id}
+              onTextFocused={() => setFocusTextFor(null)}
+              onUpdate={updateSelectedDrawing}
               onDelete={() => {
                 engineRef.current?.deleteSelected();
                 setSelectedId(null);
@@ -730,9 +1082,7 @@ export function ChartPanel({
           {!compact ? (
             <div className="pointer-events-none absolute left-2 top-9 hidden items-center gap-3 rounded bg-[var(--bg)]/70 px-1 text-[10px] text-[var(--text-muted)] lg:flex">
               <span>{candles.length} bars</span>
-              <span>
-                {series?.provider} · {series?.providerSymbol}
-              </span>
+              <span data-testid="chart-legend-source">{series?.noSource ? "no source selected" : `${series?.provider ?? ""} · ${series?.providerSymbol ?? ""}`}</span>
               {series?.exchangeTs ? (
                 <span title={`Provider timestamp of the latest bar${series.volumeNote ? ` · Volume: ${series.volumeNote}` : ""}`}>
                   data {new Date(series.exchangeTs).toLocaleTimeString()}
@@ -744,6 +1094,18 @@ export function ChartPanel({
           ) : null}
         </div>
       </div>
+
+      {menu ? (
+        <ChartContextMenu
+          x={menu.info.clientX}
+          y={menu.info.clientY}
+          entries={menu.entries}
+          onClose={() => {
+            setMenu(null);
+            canvasRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      ) : null}
 
       <SymbolSearch
         open={showSearch}
@@ -764,6 +1126,30 @@ export function ChartPanel({
         onToggle={(id) => toggleIndicator(key, id)}
         chartKey={key}
       />
+
+      {showSettings ? (
+        <div className="sheet" role="dialog" aria-modal="true" aria-label="Chart settings" onClick={(e) => e.target === e.currentTarget && setShowSettings(false)} onKeyDown={(e) => e.key === "Escape" && setShowSettings(false)}>
+          <div className="sheet-inner">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border)] bg-[var(--panel)] px-4 py-3">
+              <h2 className="text-[13px] font-semibold">Chart settings</h2>
+              <button className="tool-grid-btn" onClick={() => setShowSettings(false)} aria-label="Close" autoFocus>
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <div className="flex flex-col gap-5 p-4">
+              <ChartPreferences compact />
+              <div className="flex flex-wrap gap-x-5 gap-y-2 border-t border-[var(--border)] pt-3">
+                <label className="flex items-center gap-2 text-[12px] text-[var(--text-dim)]">
+                  <input type="checkbox" checked={locked} onChange={(e) => setLocked(e.target.checked)} /> Lock all drawings
+                </label>
+                <label className="flex items-center gap-2 text-[12px] text-[var(--text-dim)]">
+                  <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> Hide all drawings
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {showMobileTools ? (
         <div className="sheet md:hidden" onClick={(e) => e.target === e.currentTarget && setShowMobileTools(false)}>
@@ -834,20 +1220,32 @@ export function ChartPanel({
 
 function DrawingInspector({
   drawing,
+  autoFocusText,
+  onTextFocused,
   onUpdate,
   onDelete,
   onDuplicate,
   onClose,
 }: {
   drawing: Drawing;
+  autoFocusText: boolean;
+  onTextFocused: () => void;
   onUpdate: (patch: Partial<Drawing>) => void;
   onDelete: () => void;
   onDuplicate: () => void;
   onClose: () => void;
 }) {
   const style = drawing.style;
+  const textRef = useRef<HTMLInputElement | null>(null);
+  const hasText = ["text", "priceLabel", "note", "callout", "horizontal", "trendline", "longPosition", "shortPosition", "rectangle", "measure"].includes(drawing.type);
+  useEffect(() => {
+    if (!autoFocusText || !textRef.current) return;
+    textRef.current.focus();
+    textRef.current.select();
+    onTextFocused();
+  }, [autoFocusText, onTextFocused]);
   return (
-    <div className="absolute bottom-2 left-2 z-20 w-[236px] rounded-md border border-[var(--border-strong)] bg-[var(--panel)]/95 p-2 shadow-xl backdrop-blur">
+    <div className="absolute bottom-9 left-2 z-20 w-[236px] rounded-md border border-[var(--border-strong)] bg-[var(--panel)]/95 p-2 shadow-xl backdrop-blur" data-testid="drawing-inspector">
       <div className="mb-1.5 flex items-center justify-between">
         <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
           {DRAWING_TOOLS.find((t) => t.type === drawing.type)?.label ?? drawing.type}
@@ -907,15 +1305,22 @@ function DrawingInspector({
           />
         </label>
       </div>
-      {["text", "priceLabel", "note", "callout", "horizontal", "trendline", "longPosition", "shortPosition", "rectangle", "measure"].includes(drawing.type) ? (
+      {hasText ? (
         <div className="mt-1.5 flex gap-1">
           <input
             key={drawing.id}
+            ref={textRef}
             className="input px-1.5 py-1 text-[11px]"
             placeholder="Label text"
+            aria-label="Label text"
             defaultValue={drawing.text ?? ""}
-            onBlur={(e) => onUpdate({ text: e.target.value })}
-            onKeyDown={(e) => e.key === "Enter" && onUpdate({ text: e.currentTarget.value })}
+            onBlur={(e) => e.target.value !== (drawing.text ?? "") && onUpdate({ text: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                onUpdate({ text: e.currentTarget.value });
+                e.currentTarget.blur();
+              }
+            }}
           />
         </div>
       ) : null}
@@ -931,22 +1336,22 @@ function DrawingInspector({
                 .split(",")
                 .map((v) => Number(v.trim()))
                 .filter((v) => Number.isFinite(v));
-              if (ratios.length) onUpdate({ fibRatios: ratios });
+              if (ratios.length && ratios.join() !== drawing.fibRatios?.join()) onUpdate({ fibRatios: ratios });
             }}
           />
         </label>
       ) : null}
       <div className="mt-2 flex items-center gap-1">
-        <Btn onClick={() => onUpdate({ locked: !drawing.locked })} active={drawing.locked} title="Lock object">
+        <Btn onClick={() => onUpdate({ locked: !drawing.locked })} active={drawing.locked} title={drawing.locked ? "Unlock object" : "Lock object"} aria-label={drawing.locked ? "Unlock object" : "Lock object"}>
           <Icon name="lock" size={12} />
         </Btn>
-        <Btn onClick={() => onUpdate({ hidden: !drawing.hidden })} active={drawing.hidden} title="Hide object">
+        <Btn onClick={() => onUpdate({ hidden: !drawing.hidden })} active={drawing.hidden} title="Hide object" aria-label="Hide object">
           <Icon name="eye" size={12} />
         </Btn>
-        <Btn onClick={onDuplicate} title="Duplicate">
+        <Btn onClick={onDuplicate} title="Duplicate" aria-label="Duplicate object">
           <Icon name="copy" size={12} />
         </Btn>
-        <Btn onClick={onDelete} variant="danger" title="Delete" className="ml-auto">
+        <Btn onClick={onDelete} variant="danger" title="Delete" aria-label="Delete object" className="ml-auto">
           <Icon name="trash" size={12} />
         </Btn>
       </div>

@@ -28,7 +28,7 @@ export async function fetchJson<T>(
         throw new ProviderError(provider, "Rate limit reached by upstream provider", "RATE_LIMITED");
       }
       if (res.status === 401 || res.status === 403) {
-        throw new ProviderError(provider, "Provider rejected the credentials (401/403)", "NOT_CONFIGURED");
+        throw new ProviderError(provider, `Authentication failed: the provider rejected the credentials (HTTP ${res.status})`, "AUTH_FAILED");
       }
       if (!res.ok) {
         const body = await res.text().catch(() => "");
@@ -37,7 +37,7 @@ export async function fetchJson<T>(
       return (await res.json()) as T;
     } catch (err) {
       lastError = err;
-      if (err instanceof ProviderError && (err.code === "RATE_LIMITED" || err.code === "NOT_CONFIGURED")) throw err;
+      if (err instanceof ProviderError && (err.code === "RATE_LIMITED" || err.code === "NOT_CONFIGURED" || err.code === "AUTH_FAILED")) throw err;
       if (attempt < retries) await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
     } finally {
       clearTimeout(timer);

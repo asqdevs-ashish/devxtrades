@@ -1,7 +1,7 @@
 import { defaultDataMode, fetchSeries, type DataMode } from "@/lib/providers";
 import { cached } from "@/lib/providers/cache";
 import { getTimeframe } from "@/lib/market/timeframes";
-import { clamp, fail, ok, parseNumber } from "@/lib/api/respond";
+import { clamp, fail, internalError, ok, parseNumber } from "@/lib/api/respond";
 import type { NextRequest } from "next/server";
 
 export async function GET(req: NextRequest) {
@@ -16,9 +16,18 @@ export async function GET(req: NextRequest) {
   const provider = searchParams.get("provider");
   const endTimeRaw = searchParams.get("endTime");
   const endTime = endTimeRaw ? parseNumber(endTimeRaw, NaN) : undefined;
+  // priority=low: background work (screener). Credit-metered providers keep the last credits of a minute for charts.
+  const priority = searchParams.get("priority") === "low" ? "low" : "high";
 
-  const series = await cached(`${mode}:${instrumentId}:${timeframe}:${limit}:${provider ?? "auto"}:${endTime ?? ""}`, mode === "demo" ? 5_000 : 4_000, () =>
-    fetchSeries({ instrumentId, timeframe, limit, mode, provider, endTime: Number.isFinite(endTime) ? endTime : undefined }),
-  );
-  return ok(series);
+  // Identical concurrent requests share one fetchSeries call (and so one upstream request).
+  try {
+    const series = await cached(
+      `${mode}:${instrumentId}:${timeframe}:${limit}:${provider ?? "auto"}:${endTime ?? ""}:${priority}`,
+      mode === "demo" ? 5_000 : 4_000,
+      () => fetchSeries({ instrumentId, timeframe, limit, mode, provider, endTime: Number.isFinite(endTime) ? endTime : undefined, priority }),
+    );
+    return ok(series);
+  } catch (err) {
+    return internalError("GET /api/v1/market/candles", err);
+  }
 }

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { Quote } from "@/lib/market/types";
 import { fetchQuotes } from "@/lib/client/api";
+import { isMetered, pageHidden, quotePollMs } from "@/lib/market/polling";
 
 function chunk<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
@@ -10,7 +11,12 @@ function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
-/** Polls quotes for a set of instruments. Batched (<=40 per request), 10s cadence, aborts on unmount. */
+/**
+ * Polls quotes for a set of instruments. Batched (<=40 per request), aborts on unmount.
+ * Cadence per instrument: `intervalMs` for unmetered providers; once a minute for credit-metered ones (Twelve Data,
+ * Alpha Vantage — learnt from the first answer), and not at all for those while the tab is hidden.
+ * A tick never cancels the previous request (that would throw away a credit already spent); it is skipped instead.
+ */
 export function useQuotes(instrumentIds: string[], mode: "live" | "demo", intervalMs = 10_000) {
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
   const [error, setError] = useState<string | null>(null);
@@ -19,19 +25,37 @@ export function useQuotes(instrumentIds: string[], mode: "live" | "demo", interv
   const ids = useMemo(() => key.split(",").filter(Boolean), [key]);
 
   useEffect(() => {
+    if (!ids.length) {
+      return;
+    }
     let cancelled = false;
-    let controller: AbortController | null = null;
+    let busy = false;
+    const controller = new AbortController();
+    const lastPulled = new Map<string, number>();
+    const providerOf = new Map<string, string>();
+    const due = (id: string, now: number) => {
+      const last = lastPulled.get(id);
+      if (last === undefined) return true;
+      const provider = providerOf.get(id);
+      if (isMetered(provider) && pageHidden()) return false;
+      // Small tolerance: timers drift, and a metered quote is cached server-side for slightly under a minute.
+      return now - last >= quotePollMs(provider, intervalMs) - 1_000;
+    };
     const pull = async () => {
-      controller?.abort();
-      controller = new AbortController();
+      if (busy || cancelled) return;
+      const now = Date.now();
+      const wanted = ids.filter((id) => due(id, now));
+      if (!wanted.length) return;
+      busy = true;
+      for (const id of wanted) lastPulled.set(id, now);
       try {
-        const batches = chunk(ids, 40);
-        const lists = await Promise.all(
-          batches.map((b) => fetchQuotes(b, mode, controller?.signal)),
-        );
+        const lists = await Promise.all(chunk(wanted, 40).map((b) => fetchQuotes(b, mode, controller.signal)));
         if (cancelled) return;
         const map: Record<string, Quote> = {};
-        for (const q of lists.flat()) map[q.instrumentId] = q;
+        for (const q of lists.flat()) {
+          map[q.instrumentId] = q;
+          providerOf.set(q.instrumentId, q.provider);
+        }
         setQuotes((prev) => ({ ...prev, ...map }));
         setError(null);
       } catch (err) {
@@ -39,18 +63,21 @@ export function useQuotes(instrumentIds: string[], mode: "live" | "demo", interv
           setError(err instanceof Error ? err.message : "Quote request failed");
         }
       } finally {
+        busy = false;
         if (!cancelled) setLoading(false);
       }
     };
-    if (!ids.length) {
-      return;
-    }
-    pull();
+    const onVisible = () => {
+      if (!pageHidden()) void pull();
+    };
+    void pull();
     const interval = setInterval(pull, intervalMs);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       clearInterval(interval);
-      controller?.abort();
+      document.removeEventListener("visibilitychange", onVisible);
+      controller.abort();
     };
   }, [ids, mode, intervalMs]);
 

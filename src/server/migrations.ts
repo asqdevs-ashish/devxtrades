@@ -12,6 +12,11 @@ export interface Migration {
   version: number;
   name: string;
   sql: string;
+  /**
+   * Optional data step run after `sql` inside the same transaction (see DATA_STEPS in db.ts). Data steps are plain
+   * functions in src/lib so the browser (for offline copies of the workspace) and the server share one implementation.
+   */
+  data?: "global-ema-profile";
 }
 
 export const MIGRATIONS: Migration[] = [
@@ -99,5 +104,22 @@ CREATE TABLE app_settings (
   updated_at INTEGER NOT NULL
 );
 `,
+  },
+  {
+    version: 2,
+    name: "global_ema_profile",
+    // No schema change: the workspace lives in app_state as JSON slices. The data step moves every chart's EMA lines
+    // into one `emaProfile` slice (rule: EMA_MIGRATION_RULE in src/lib/chart/emaProfile.ts) and strips EMAs from the
+    // per-chart `indicators` slice. Other indicators are untouched.
+    sql: "SELECT 1;",
+    data: "global-ema-profile",
+  },
+  {
+    version: 3,
+    name: "provider_test_status",
+    // Category of the last connection test (connected / auth_failed / rate_limited / data_unavailable /
+    // disconnected / not_configured / disabled) so Settings can show it without parsing messages. Nullable:
+    // existing rows keep working and simply show their last message until the next test.
+    sql: "ALTER TABLE provider_config ADD COLUMN last_test_status TEXT;",
   },
 ];

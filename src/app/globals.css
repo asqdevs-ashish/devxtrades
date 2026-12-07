@@ -270,3 +270,312 @@ table.grid-table tbody tr:hover {
 .live-dot {
   animation: pulse-dot 2s ease-in-out infinite;
 }
+/* ---------- Theme: native controls (scrollbars, date pickers, form fields) follow the app theme ---------- */
+:root {
+  color-scheme: dark;
+}
+.light {
+  color-scheme: light;
+}
+
+/* ---------- Splitters (panels, chart grid, order book) ---------- */
+.splitter {
+  position: relative;
+  flex: 0 0 auto;
+  z-index: 5;
+  background: transparent;
+  touch-action: none;
+  outline: none;
+}
+.splitter-v {
+  width: 6px;
+  margin: 0 -2px;
+  cursor: col-resize;
+}
+.splitter-h {
+  height: 6px;
+  margin: -2px 0;
+  cursor: row-resize;
+}
+.splitter-grip {
+  position: absolute;
+  background: var(--border);
+  transition: background-color 120ms ease;
+  pointer-events: none;
+}
+.splitter-v .splitter-grip {
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+}
+.splitter-h .splitter-grip {
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 1px;
+}
+.splitter:hover .splitter-grip,
+.splitter:focus-visible .splitter-grip,
+.splitter[data-active="true"] .splitter-grip {
+  background: var(--accent);
+}
+.splitter-v:hover .splitter-grip,
+.splitter-v:focus-visible .splitter-grip,
+.splitter-v[data-active="true"] .splitter-grip {
+  left: 1px;
+  width: 3px;
+}
+.splitter-h:hover .splitter-grip,
+.splitter-h:focus-visible .splitter-grip,
+.splitter-h[data-active="true"] .splitter-grip {
+  top: 1px;
+  height: 3px;
+}
+/* While dragging a splitter: one cursor everywhere, no text selection, charts ignore the pointer. */
+body.is-resizing {
+  user-select: none;
+  -webkit-user-select: none;
+}
+body.is-resizing-col,
+body.is-resizing-col * {
+  cursor: col-resize !important;
+}
+body.is-resizing-row,
+body.is-resizing-row * {
+  cursor: row-resize !important;
+}
+body.is-resizing canvas,
+body.is-resizing iframe {
+  pointer-events: none;
+}
+
+.chart-slot-active {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.right-rail {
+  display: flex;
+  width: 26px;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-left: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text-muted);
+}
+.right-rail:hover {
+  color: var(--text);
+  background: var(--panel-2);
+}
+.right-rail-label {
+  writing-mode: vertical-rl;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* ---------- Chart surface ---------- */
+.chart-surface {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  overscroll-behavior: contain;
+}
+.chart-surface canvas:focus {
+  outline: none;
+}
+.chart-surface canvas:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: -1px;
+}
+
+.chart-nav {
+  position: absolute;
+  left: 50%;
+  bottom: 38px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  box-shadow: 0 4px 14px rgba(2, 6, 23, 0.25);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+  z-index: 15;
+}
+.chart-surface:hover .chart-nav,
+.chart-nav:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  .chart-nav {
+    opacity: 0.92;
+    pointer-events: auto;
+  }
+}
+.chart-nav-btn {
+  display: inline-flex;
+  width: 26px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  color: var(--text-dim);
+}
+.chart-nav-btn:hover,
+.chart-nav-btn:focus-visible {
+  background: var(--panel-2);
+  color: var(--text);
+  outline: none;
+}
+
+/* Go to real-time: always visible while the chart is scrolled into history (not hover-only). */
+.realtime-btn {
+  position: absolute;
+  right: 84px;
+  bottom: 34px;
+  z-index: 16;
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 11px 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(2, 6, 23, 0.3);
+}
+.realtime-btn:hover,
+.realtime-btn:focus-visible {
+  background: var(--accent);
+  color: #fff;
+  outline: none;
+}
+/* Feed not live (stale / disconnected / historical …): same action, warning colour, honest label. */
+.realtime-btn-warn {
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--border-strong));
+  color: var(--warn);
+}
+.realtime-btn-warn:hover,
+.realtime-btn-warn:focus-visible {
+  background: var(--warn);
+  color: #111;
+}
+.chart-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+  background: transparent;
+}
+
+.draft-hint {
+  position: absolute;
+  top: 30px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  display: flex;
+  gap: 10px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  font-size: 11px;
+  color: var(--text);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 10px rgba(2, 6, 23, 0.2);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin svg {
+  animation: spin 0.8s linear infinite;
+}
+
+/* ---------- Context menu ---------- */
+.ctx-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 228px;
+  max-width: min(320px, calc(100vw - 12px));
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow:
+    0 12px 32px rgba(2, 6, 23, 0.35),
+    0 2px 6px rgba(2, 6, 23, 0.2);
+  font-size: 12px;
+}
+.light .ctx-menu {
+  box-shadow:
+    0 12px 32px rgba(15, 23, 42, 0.16),
+    0 2px 6px rgba(15, 23, 42, 0.1);
+}
+.ctx-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  text-align: left;
+  color: var(--text);
+  outline: none;
+}
+.ctx-item:focus,
+.ctx-item:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.ctx-item:disabled {
+  color: var(--text-muted);
+  cursor: default;
+  background: transparent;
+}
+.ctx-danger {
+  color: var(--down);
+}
+.ctx-icon {
+  display: inline-flex;
+  width: 16px;
+  justify-content: center;
+  color: var(--text-muted);
+}
+.ctx-danger .ctx-icon {
+  color: var(--down);
+}
+.ctx-shortcut {
+  margin-left: 12px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+.ctx-heading {
+  padding: 4px 8px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}

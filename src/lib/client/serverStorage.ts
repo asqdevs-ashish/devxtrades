@@ -28,6 +28,8 @@ export function markStoreHydrated(): void {
   hydrated = true;
 }
 let queued: string | null = null;
+/** Incremented on every local write; a successful push only clears the "pending" flag if nothing changed since. */
+let localVersion = 0;
 
 function emit(next: SyncState) {
   syncState = next;
@@ -56,6 +58,7 @@ async function pushToServer(value: string): Promise<boolean> {
     return false;
   }
   emit("saving");
+  const versionAtStart = localVersion;
   try {
     const res = await fetch("/api/v1/state", {
       method: "PUT",
@@ -65,7 +68,7 @@ async function pushToServer(value: string): Promise<boolean> {
     });
     if (!res.ok) throw new Error(String(res.status));
     lastSyncedAt = Date.now();
-    safeLocal()?.removeItem(PENDING_KEY);
+    if (localVersion === versionAtStart) safeLocal()?.removeItem(PENDING_KEY);
     emit("saved");
     return true;
   } catch {
@@ -84,6 +87,21 @@ function schedule(value: string) {
     queued = null;
     if (v) void pushToServer(v);
   }, 800);
+}
+
+/**
+ * Pushes the newest local copy to SQLite now and resolves when the server confirmed it
+ * (used by "Reload application" so nothing is lost across the reload).
+ */
+export async function flushStateSyncNow(): Promise<boolean> {
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  queued = null;
+  const v = safeLocal()?.getItem(STORE_KEY);
+  if (!v) return true;
+  return pushToServer(v);
 }
 
 /** Flush a pending debounce immediately (used on page hide). */
@@ -152,8 +170,13 @@ export const serverStorage: StateStorage = {
   },
   setItem(name, value) {
     if (!hydrated) return;
+    localVersion += 1;
     try {
-      safeLocal()?.setItem(name, value);
+      const local = safeLocal();
+      local?.setItem(name, value);
+      // Marked unsynced until the server confirms: if the tab closes before the debounced push lands,
+      // the next start uses this newer local copy (and pushes it) instead of the older database copy.
+      local?.setItem(PENDING_KEY, "1");
     } catch {
       /* quota exceeded: server copy is still authoritative */
     }

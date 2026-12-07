@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { PwaManager } from "@/components/PwaManager";
 import { Toaster } from "@/components/toast";
+import { ThemeManager } from "@/hooks/useTheme";
 
 export const metadata: Metadata = {
   title: { default: "DEVXTRADES", template: "%s · DEVXTRADES" },
@@ -51,7 +52,9 @@ const themeScript = `
         theme = parsed.state.settings.theme;
       }
     }
+    if (theme === 'system') theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
     if (theme === 'light') document.documentElement.classList.add('light');
+    document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
   } catch (e) {}
 })();
 `;
@@ -66,6 +69,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {children}
         <Toaster />
         <PwaManager />
+        <ThemeManager />
       </body>
     </html>
   );

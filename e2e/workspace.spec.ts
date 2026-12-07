@@ -35,16 +35,17 @@ test.describe("DEVXTRADES workspace", () => {
     await page.getByPlaceholder(/Search/i).last().fill("USD/INR");
     await page.getByText("US Dollar / Indian Rupee").first().click();
     await page.waitForTimeout(3000);
-    // ECB reference rates are daily: intraday buttons must be disabled, not silently mislabelled.
-    await expect(page.getByRole("button", { name: "1m", exact: true }).first()).toBeDisabled();
-    await page.getByRole("button", { name: "1D", exact: true }).first().click();
-    await page.waitForTimeout(3000);
-    await expect(page.getByText("HISTORICAL").first()).toBeVisible();
-    // restore default instrument
-    await page.getByRole("button", { name: /USD\/INR/ }).first().click();
-    await page.getByPlaceholder(/Search/i).last().fill("BTCUSDT");
-    await page.getByText(/BTC \/ USDT · Binance spot/).first().click();
-    await waitForSync(page);
+    try {
+      // ECB reference rates are daily: intraday buttons must be disabled, not silently mislabelled.
+      await expect(page.getByRole("button", { name: "1m", exact: true }).first()).toBeDisabled();
+      await page.getByRole("button", { name: "1D", exact: true }).first().click();
+      await page.waitForTimeout(3000);
+      await expect(page.getByText("HISTORICAL").first()).toBeVisible();
+    } finally {
+      // Restore the default instrument even if an assertion failed: the workspace is shared by the later specs.
+      await page.evaluate(() => (window as any).__devx.store.getState().setSlot(0, { instrumentId: "crypto:binance:BTCUSDT" }));
+      await waitForSync(page);
+    }
   });
 
   test("drawings persist after wiping the browser copy (restored from SQLite)", async ({ page, request }, testInfo) => {
@@ -120,21 +121,27 @@ test.describe("DEVXTRADES workspace", () => {
     expect(drawingCount((await serverState(request)).state)).toBe(start + 3);
   });
 
-  test("indicator manager adds an EMA instance", async ({ page }) => {
+  // EMAs are global (one profile for every chart) and duplicates are refused, so "add EMA 200" is checked as:
+  // removed → added back once → the preset button is disabled while EMA 200 is shown (no second copy).
+  test("indicator manager adds an EMA to the global EMA profile (no duplicates)", async ({ page }) => {
     await openWorkspace(page);
-    const before = await localState(page);
-    const key = Object.keys(before?.indicators ?? {})[0];
-    const beforeCount = key ? before.indicators[key].length : 5;
-
     await page.getByRole("button", { name: /Indicators/ }).first().click();
     await expect(page.getByRole("dialog")).toBeVisible();
-    await page.getByRole("button", { name: "EMA 200", exact: true }).first().click();
-    await page.waitForTimeout(400);
+    const ema = page.getByTestId("ema-global");
+    if (await ema.getByRole("button", { name: "Remove EMA 200", exact: true }).count()) {
+      await ema.getByRole("button", { name: "Remove EMA 200", exact: true }).click();
+    }
+    await expect(ema.locator('[data-testid="ema-row"][data-length="200"]')).toHaveCount(0);
+    const before = (await localState(page)).emaProfile.emas.length;
+
+    await ema.getByRole("button", { name: "EMA 200", exact: true }).click();
+    await expect(ema.locator('[data-testid="ema-row"][data-length="200"]')).toHaveCount(1);
+    await expect(ema.getByRole("button", { name: "EMA 200", exact: true })).toBeDisabled();
     await page.keyboard.press("Escape");
 
-    const after = await localState(page);
-    const afterKey = Object.keys(after.indicators ?? {})[0];
-    expect(after.indicators[afterKey].length).toBeGreaterThan(beforeCount);
+    const after = (await localState(page)).emaProfile.emas as Array<{ length: number; source: string }>;
+    expect(after.length).toBe(before + 1);
+    expect(after.filter((e) => e.length === 200 && e.source === "close")).toHaveLength(1);
   });
 
   test("mobile navigation exposes the watchlist sheet and drawing sheet", async ({ page }, testInfo) => {

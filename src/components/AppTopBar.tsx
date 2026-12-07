@@ -32,7 +32,7 @@ export function AppTopBar() {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setSlot = useAppStore((s) => s.setSlot);
   const setActiveSlot = useAppStore((s) => s.setActiveSlot);
-  const { status } = useStatus();
+  const { status, error: statusError, errorKind: statusErrorKind } = useStatus();
   const online = useOnlineStatus();
   const [showSearch, setShowSearch] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
@@ -69,8 +69,16 @@ export function AppTopBar() {
       </button>
 
       <div className="ml-auto flex items-center gap-1.5">
-        {!online ? (
-          <StatusBadge status="disconnected" />
+        {!online || statusErrorKind === "unreachable" ? (
+          // Browser offline, or the DEVXTRADES server did not answer the last status check: never LIVE.
+          <span title={statusError ?? "Browser is offline"} data-testid="app-feed-status" data-status="disconnected" className="contents">
+            <StatusBadge status="disconnected" />
+          </span>
+        ) : statusError ? (
+          // The server answered with an error: a server-side problem, not a lost connection.
+          <span title={statusError} data-testid="app-feed-status" data-status="error" className="contents">
+            <StatusBadge status="error" detail={statusError} />
+          </span>
         ) : settings.dataMode === "demo" ? (
           <span className="chip" style={{ color: "#a78bfa", background: "rgba(167,139,250,0.14)" }}>
             DEMO
@@ -107,11 +115,14 @@ export function AppTopBar() {
         </Link>
         <button
           className="tool-grid-btn"
-          onClick={() => updateSettings({ theme: settings.theme === "dark" ? "light" : "dark" })}
-          title="Toggle theme"
+          onClick={() => updateSettings({ theme: settings.theme === "dark" ? "light" : settings.theme === "light" ? "system" : "dark" })}
+          title={`Theme: ${settings.theme === "dark" ? "Dark" : settings.theme === "light" ? "Light" : "System"} (click for ${
+            settings.theme === "dark" ? "Light" : settings.theme === "light" ? "System" : "Dark"
+          })`}
           aria-label="Toggle theme"
+          data-theme-setting={settings.theme}
         >
-          <Icon name={settings.theme === "dark" ? "sun" : "moon"} size={15} />
+          <Icon name={settings.theme === "dark" ? "moon" : settings.theme === "light" ? "sun" : "monitor"} size={15} />
         </button>
         <button className="tool-grid-btn md:hidden" onClick={() => setShowMenu(true)} aria-label="Menu">
           <Icon name="menu" size={16} />

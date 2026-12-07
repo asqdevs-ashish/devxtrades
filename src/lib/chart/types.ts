@@ -124,7 +124,28 @@ export interface IndicatorPlot {
   type: "line" | "histogram";
   color: string;
   dashed?: boolean;
+  /** Line thickness in CSS px (default 1.5 for overlays, 1.4 in panes). */
+  lineWidth?: number;
+  /** Overrides `dashed` when set. */
+  lineStyle?: LineStyle;
+  /** Show the value in the chart legend (default true). */
+  legend?: boolean;
+  /** Show the last value as a coloured tag on the price scale. */
+  axisLabel?: boolean;
   values: Series;
+}
+
+/** Saved configuration of one indicator instance (per chart, or a global EMA rendered on every chart). */
+export interface IndicatorConfig {
+  id: string;
+  indicatorId: string;
+  params: Record<string, number | string>;
+  visible: boolean;
+  colors?: Record<string, string>;
+  /** Line styling (used by the global EMA profile). */
+  style?: { lineWidth?: number; lineStyle?: LineStyle; legend?: boolean; axisLabel?: boolean };
+  /** Set on configs generated from the global EMA profile (they are edited globally, never per chart). */
+  global?: boolean;
 }
 
 export interface IndicatorInstance {
@@ -151,6 +172,53 @@ export interface ChartTheme {
   crosshair: string;
   selection: string;
   watermark: string;
+  /** Crosshair / axis tag background and text (kept high-contrast in both themes). */
+  labelBg: string;
+  labelText: string;
+  /** Pane separator / axis hover highlight. */
+  hover: string;
+  /** Default colour for new drawings in this theme. */
+  drawing: string;
+}
+
+/** Vertical scale of one pane. `auto` fits the visible data; otherwise min/max were set by the user. */
+export interface PriceScaleState {
+  auto: boolean;
+  min: number;
+  max: number;
+}
+
+/** Serializable chart view: restored after reload, symbol switch-back and Reload Application. */
+export interface ChartViewState {
+  barWidth: number;
+  /** Bars between the last bar and the right edge (used while following real-time). */
+  rightOffset: number;
+  /** Time at the right edge (used when the user is looking at history). */
+  rightEdgeTime: number | null;
+  autoFollow: boolean;
+  /** Manual price scales by pane id ("main", "__volume", indicator ids). Auto panes are omitted. */
+  priceScales: Record<string, PriceScaleState>;
+}
+
+/** Drawing behaviour after an object is completed. */
+export type DrawingMode = "return" | "stay";
+
+export interface DraftProgress {
+  tool: string;
+  placed: number;
+  /** -1 for open-ended tools (polygon / polyline / path), 0 for drag tools. */
+  needed: number;
+}
+
+export interface ChartContextInfo {
+  clientX: number;
+  clientY: number;
+  /** Price under the pointer in the main pane (null when the pointer is on another pane or axis). */
+  price: number | null;
+  time: number | null;
+  paneId: string | null;
+  drawingId: string | null;
+  region: "plot" | "priceAxis" | "timeAxis" | "corner";
 }
 
 export interface RiskSettings {
@@ -201,6 +269,10 @@ export interface ChartOptions {
   magnet?: boolean;
   risk: RiskSettings;
   precision: number;
+  /** "return": switch back to the cursor after each completed drawing (default). "stay": keep the tool active. */
+  drawingMode: DrawingMode;
+  /** Relative pane heights by pane kind ("main", "__volume", indicator id such as "rsi"). */
+  paneWeights: Record<string, number>;
 }
 
 export interface PaneRect {

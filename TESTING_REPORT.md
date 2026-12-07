@@ -1,6 +1,6 @@
 # Testing report
 
-Run on **2026-12-01**, Windows 11, Node 24.22.0, npm 11.19.1, from `E:\trade-a2`. All numbers below are from the
+Run on **2026-12-07** (provider plan crash fix, §3.8; earlier: Twelve Data credit optimisation, §3.7), **2026-12-06** (environment & API configuration; earlier the same day: global EMA + refresh-to-live; 2026-12-04 final polish), Windows 11, Node 24.22.0, npm 11.19.1, from `E:\trade-a2`. All numbers below are from the
 final run of this session; nothing was suppressed or skipped to get a green result (skips are per-device guards,
 listed below).
 
@@ -10,12 +10,18 @@ listed below).
 |---|---|---|
 | TypeScript (strict) | `npm run typecheck` | ✅ 0 errors |
 | ESLint | `npm run lint` | ✅ 0 errors, 0 warnings |
-| Unit tests | `npm test` | ✅ **10 files, 93/93 passed** |
-| Production build | `npm run build` | ✅ compiled, 33 routes, no warnings |
-| E2E (production build, isolated `data/e2e/e2e-test.db`) | `npm run test:e2e` | ✅ **27 passed, 0 failed, 17 skipped** (desktop 1440×900 + Pixel 7) in 2.1 min |
+| Unit tests | `npm test` | ✅ **16 files, 177/177 passed** (2026-12-07 plan crash fix: 32 new — §3.8; Twelve Data credits: 18 new — Twelve Data gateway, budget, plan, client request sharing; 2026-12-06: 16 for `.env.local` precedence, auth-failure classification, Alpha Vantage error bodies, key scrubbing, key health, env spec) |
+| Production build | `npm run build` | ✅ compiled, **0 warnings** (re-run 2026-12-07 after the plan crash fix) (an Edge-trace warning introduced mid-way by the new startup check was fixed by moving Node-only startup into `src/server/startup.ts`) |
+| E2E (production build, isolated `data/e2e/e2e-test.db`) | `npm run test:e2e` | ✅ **64 passed, 0 failed, 0 flaky, 60 skipped** in 7.9 min (2026-12-07, after the plan crash fix; desktop 1440×900 + Pixel 7): 57 earlier tests + 7 provider-error tests (§3.8); the 3 real-key tests are opt-in (skipped without `TD_REAL_DB`). Previous full run (credit optimisation): 57 passed in 7.7 min. The run before that had **2 failures**: Frankfurter (ECB) answered "fetch failed" for a minute (02:46 UTC; reachable again right after), and the USD/INR test then left its instrument in the shared workspace so a mobile chart test failed too. That test now restores the instrument in `finally`; re-run of both files: 20/20 |
+| Twelve Data credits, Basic-plan simulator | `e2e/twelvedata-credits.spec.ts` (old vs new build) | ✅ duplicate burst 8 → **3** credits; 2-min session 8/min saturated + 104 refusals → **3–6/min, 0 refusals**; 429: 5 × 429 → **1**, then cooldown (§3.7) |
+| Twelve Data credits, **real key** | `e2e/twelvedata-real-key.spec.ts` (opt-in, isolated server, DB copy) | ✅ 36 duplicate requests → **3 credits**; 2.5-min session **15 credits** (≤ 6/min), **0 × 429**, gold 0 requests; 18 real credits in total |
+| Provider errors, real keys | `e2e/provider-errors-real.spec.ts` (opt-in, port 3226, DB copy deleted after) | ✅ Twelve Data Test: **connected, plan basic**; BTC/USDT Binance LIVE, EUR/USD Twelve Data LIVE, XAU/USD **Alpha Vantage** HISTORICAL (TD not used), XAU/USD 1h `UNSUPPORTED_TIMEFRAME` naming Alpha Vantage; **3** Twelve Data requests (api_usage, price, quote EUR/USD), **0** for gold (§3.8) |
+| Environment validation | `npm run env:check` | ✅ real `.env.local`: "Environment OK" (exit 0); broken scratch env: 10 problems found (exit 1); no value printed (§3.6) |
+| Provider check, real configuration | `npm run providers:check` against a production server on port 3220 with the real `.env.local` and a read-only snapshot of the real DB | ✅ Binance Spot / USDⓈ-M / COIN-M, Coinbase, Kraken, Frankfurter **CONNECTED** (live); OANDA, Twelve Data, Alpha Vantage **NOT CONFIGURED → NOT TESTED** (no keys supplied; no request made) |
+| Manual browser check | production build, real server stop → start (§3.5); Settings → Data Providers with the real configuration (source chips, NOT CONFIGURED test naming `OANDA_API_KEY` / `OANDA_ACCOUNT_ID`, Calendar/News unavailable) | ✅ |
 | Live provider probes | API + WebSocket probes (see §4) | ✅ keyless providers live; key providers BLOCKED on keys |
 
-## 2. Unit tests (93)
+## 2. Unit tests (111)
 
 | File | Covers |
 |---|---|
@@ -26,6 +32,8 @@ listed below).
 | `src/lib/alerts/alerts.test.ts` | crosses above/below fire only on the crossing bar, level conditions, EMA 9 × EMA 20 crossover, cooldown/expiry/disabled |
 | `src/lib/providers/providers.test.ts` | Alpha Vantage FX_DAILY parser, single-value commodity series with missing `.`, price-keyed rows |
 | `src/server/server.test.ts` | AES-GCM round-trip / fresh IV / wrong key / tamper detection / hints / missing key; credential store (ciphertext only, masked hints, keep-on-empty, environment validation, restart persistence, unsaved test values never written, disable keyless); Twelve Data 9th request/min refused; Alpha Vantage 26th/day refused; state slice diffing, alert table sync; backup → change → restore; export excludes credentials |
+| `src/lib/chart/emaProfile.test.ts` (10) | defaults 9/20/50/100/200, normalize / dedupe (length + source), duplicate detection, `combineConfigs` (EMAs only from the global profile), style + display → plots, values from each chart's own candles, migration rule (active chart first, union, first wins, closed charts → legacy, single layout, `customEmas` folded, existing profile kept), **SQLite data step on a real `node:sqlite` DB, idempotent**, empty DB untouched |
+| `src/store/emaStore.test.ts` (8) | add on chart A = every chart (no per-chart copy), duplicates refused on add and edit, colour / width / style / visibility global, hidden re-add shows, undo / redo restore everywhere, generic indicator actions route EMA ids, EMA vs indicator templates (unique template ids), Remove all indicators (undoable) |
 | `src/lib/backtest/backtest.test.ts` (6), `src/lib/paper/paper.test.ts`, `src/lib/risk/risk.test.ts` | pre-existing suites, still green |
 
 ## 3. End-to-end tests (Playwright, production build)
@@ -37,7 +45,7 @@ listed below).
 | workspace | ECB (USD/INR) disables intraday timeframes, shows HISTORICAL | ✅ | skip |
 | workspace | H-line + rectangle + trendline + fib saved → **localStorage wiped → restored from SQLite** | ✅ | skip |
 | workspace | Gann fan + pitchfork + long position, **undo removes one, redo restores** | ✅ | skip |
-| workspace | indicator dialog adds EMA 200 | ✅ | ✅ |
+| workspace | indicator dialog adds EMA 200 to the **global** EMA profile exactly once (preset disabled while shown) | ✅ | ✅ |
 | workspace | mobile watchlist sheet + drawing sheet (pitchfork listed) | skip | ✅ |
 | workspace | screener EMA 9 > EMA 20 on live data | ✅ | skip |
 | pwa-and-trading | manifest name DEVXTRADES, maskable icon, all icons 200, title, SW active | ✅ | ✅ |
@@ -49,8 +57,221 @@ listed below).
 | settings-and-layout | cross-site PUT rejected (403) | ✅ | ✅ |
 | settings-and-layout | backup created from Data tab | ✅ | skip |
 | settings-and-layout | no horizontal overflow + screenshots for chart & settings at **1920×1080, 1366×768, 1280×720, 768×1024, 390×844, 360×800** | ✅ (6) | skip |
+| env-config | separate server with fake `.env.local` keys: API shows sources (`env` / `public` / `none`), `KRAKEN_ENABLED=false` locks the toggle, no key in any response; startup log names sources, contains no key | ✅ | skip |
+| env-config | Settings: "Configured through .env.local (TWELVEDATA_API_KEY)", OANDA environment selector locked by `OANDA_ENV`; **Test hits the real Twelve Data and OANDA practice APIs → AUTHENTICATION FAILED**; result survives reload; page HTML contains no key | ✅ | skip |
+| env-config | `GET /calendar` → `unavailable`, no events | ✅ | skip |
+| env-config | `npm run providers:check` against that server: Binance CONNECTED, Twelve Data + OANDA AUTHENTICATION FAILED, Alpha Vantage NOT CONFIGURED / NOT TESTED, Kraken DISABLED, exit code 1, no key in output | ✅ | skip |
+| env-config | `providers:check` with the app not running explains how to start it (exit 1) | ✅ | skip |
 
 Screenshots: `test-results/screens/*.png` (regenerated on every run).
+
+### 3.1 Real-interaction chart tests (`e2e/chart-interactions.spec.ts`, added 2026-12-04)
+
+Every step goes through the real mouse / keyboard / touch; results are read from the engine's debug state
+(`window.__devx.charts[n].debugState()`), the store and the SQLite API.
+
+| Test | Desktop | Mobile |
+|---|---|---|
+| **All 45 drawing tools**: select → create → (multi-point: still active, draft count) → Cursor restored + auto-follow resumed → drag on empty space pans → click selects → drag moves (coordinates change); Remove all drawings from the menu + one Undo | ✅ | skip |
+| Esc and right-click cancel an unfinished drawing (no menu); "Keep Drawing Mode Active" via the chart settings dialog keeps the tool; setting survives reload; Settings → Chart & theme restores the default | ✅ | skip |
+| Wheel on the price axis: range narrows / widens around the pointer price, bar width and visible bars unchanged, other panes stay auto; wheel on the chart: time zoom anchored at the pointer; page scroll 0, visual zoom 1, every wheel `defaultPrevented`; double-click axis → auto | ✅ | skip |
+| Price-axis drag keeps the manual scale after 3 s of live ticks (no snap-back); time-axis drag zooms; double-click resets | ✅ | skip |
+| Pan into history: auto-follow off, view unchanged for 3 s of ticks, Fit all data loads older bars, Go to real-time returns to the latest bar | ✅ | skip |
+| Ray / extended line selectable far from their anchors; ray not selectable left of its origin | ✅ | skip |
+| Moving an object (20 drag frames) = one history entry; history survives 15m → 1h → 15m; Undo restores the price | ✅ | skip |
+| Pane separator, right panel (store unchanged mid-drag), bottom panel (per-tab height), SQLite copy, reload restores all; collapse/expand; 2-chart split persists | ✅ | skip |
+| Context menu: all items, keyboard focus / arrows / End / Esc / type-ahead + Enter, outside click, clamping in a 1100×640 window, light-theme colours, no custom menu outside the chart | ✅ | skip |
+| Refresh chart: candles + status + quote requests, toast, drawings / indicators / EMA profile / bar width unchanged, **now ends at the newest candle with auto-follow on**; header button | ✅ | skip |
+| Reload application restores timeframe, zoom, visible range (history), drawings | ✅ | skip |
+| Change kept when the tab is closed immediately (local pending copy → SQLite on next start) | ✅ | skip |
+| Dark → Light (zoom unchanged) → `html.light` present before hydration after reload → System follows OS dark/light → Dark | ✅ | skip |
+| Touch: long-press opens the menu and the release does **not** activate the item under the finger; tap runs an item; one-finger drag pans | skip | ✅ |
+
+Reports of the latest full run: `test-results/ema-refresh/e2e-full-run.txt` (list) and
+`test-results/ema-refresh/e2e-report.json` (Playwright JSON: expected 48, unexpected 0, flaky 0, skipped 38). The 2026-12-04 run is kept in
+`test-results/final-polish/`.
+Playwright's own output now goes to `test-results/playwright/` so a run never deletes `test-results/final-polish/`.
+
+### 3.2 Bugs found by these tests (all fixed)
+
+- `workspace` / `chartViews` were missing from the server state whitelist → panel sizes and zoom were only in the
+  browser cache.
+- A right-click within 700 ms of the previous menu was swallowed (dedupe meant for touch long-press only).
+- Mobile: the long-press release clicked the first menu item ("Refresh chart") and closed the menu.
+- Found in the manual browser check: auto-follow stayed off after finishing a drawing; two overlapping "no candles"
+  messages in an empty chart.
+
+### 3.3 Global EMA + Refresh-to-live tests (`e2e/ema-and-refresh.spec.ts`, added 2026-12-06)
+
+Real clicks in the Indicators dialog / context menu; values read from every chart engine
+(`window.__devx.charts[n].debugState()`), the store and `GET /api/v1/state` (SQLite).
+
+| Test | Desktop | Mobile |
+|---|---|---|
+| 4-chart layout (BTCUSDT 15m, ETHUSDT 15m, EUR/USD 1D, XAU/USD 1D): EMA 34 added on chart A → same length / colour / width / style on all 4 panels; BTC, ETH and EUR/USD values differ (each from its own candles); exactly one EMA 34 in SQLite | ✅ | skip |
+| On chart B: colour #ff00aa, length 34 → 35, width 3, dashed → all 4 panels updated; adding EMA 35 again on chart D is refused (no duplicate); hide → hidden everywhere; show → visible everywhere | ✅ | skip |
+| On chart C (EUR/USD): Remove EMA 35 → gone from every panel and from SQLite | ✅ | skip |
+| EMA 9/20/50 + custom 77 with a custom colour → timeframe switch, instrument switch, 2-chart layout, **Reload application**, **fresh browser context (no localStorage)**, **second server process on the same SQLite file (cold start)** → identical profile and plots everywhere | ✅ | skip |
+| Refresh-to-live: pan into history (auto-follow off, Go to real-time visible) → right-click → Refresh chart → a fresh `/api/v1/market/candles` request is made and its newest candle becomes the chart's last bar; visible range ends at it with 0.5–15 bars of right margin; **bar width unchanged**; auto-follow on; button hidden; `data-realtime=1`; toast; **no new WebSocket opened** (no duplicate subscription); then a **new market update arrives without a page reload** and the chart keeps following | ✅ | skip |
+| Refresh preserves: global EMA profile, RSI, horizontal line, light theme, 1h timeframe, chart type, bar width, panes, workspace slice + right/bottom panel DOM sizes | ✅ | skip |
+| Feed down (service worker blocked, Binance WebSocket closed, `/api/v1/market/**` aborted): Refresh → "Refresh failed" toast, bar count unchanged (not blank), newest cached candle at the right edge, auto-follow on, chart badge and top-bar badge **DISCONNECTED** (never LIVE); in history the button reads "Go to latest · DISCONNECTED"; routes restored → Refresh recovers and DISCONNECTED clears | ✅ | skip |
+
+Mobile skips: these flows need the desktop context menu / 4-chart layout; the touch long-press menu runs the same
+`Refresh chart` code path and is covered by the existing touch test.
+
+**Existing tests changed (requirement changed, assertions not weakened):**
+
+- `chart-interactions` › *Refresh chart …*: it asserted that the scroll position was **kept** after Refresh chart.
+  The new requirement is that Refresh returns to the newest candle, so it now asserts `autoFollow === true` and
+  `visible.to === bars − 1`, plus the same drawings / indicators / bar width as before and an identical
+  `emaProfile`.
+- `workspace` › *indicator manager adds an EMA*: EMA 200 is now global and duplicates are refused, so the test removes
+  EMA 200 if present, adds it via the preset, and asserts exactly one EMA 200 (close) in `emaProfile` and a disabled
+  preset button.
+
+Screenshots of the run: `test-results/ema-refresh/01…10-*.png`. Reports: `test-results/ema-refresh/e2e-full-run.txt`
+and `test-results/ema-refresh/e2e-report.json`.
+
+### 3.4 Bugs found while building / testing this (all fixed)
+
+- Indicator / EMA / chart templates and watchlists saved in the same millisecond shared one id → applying one could
+  apply the other (unit test failed intermittently; ids now unique).
+- A failed refresh kept the LIVE badge on the chart and in the top bar.
+- 4-chart layout: a bottom-row chart with a provider banner overflowed onto the bottom panel tabs.
+- The "Refresh failed" toast used the success icon.
+- Test infrastructure: the PWA service worker forwards `/api` requests, so `page.route` could not simulate an outage
+  (outage test now blocks the service worker); the Refresh-preservation test now clears objects that earlier specs
+  left on BTCUSDT 1h in the shared E2E database (it failed once on a leftover vertical line); and every test of the
+  new spec now ends by restoring one BTCUSDT 15m chart and waiting until SQLite has it. A closing Playwright context
+  cannot finish the app's 800 ms debounced save, so a later spec once inherited the 2-chart layout (3 `workspace`
+  tests failed on duplicate locators). In a real browser, closing the tab still saves: the save-on-close request uses
+  keepalive, and the pending local copy is pushed again on the next start.
+
+### 3.5 Manual verification in the real browser (2026-12-06, production build, port 3220)
+
+Isolated database `data/e2e/manual-restart.db`; the user's dev server (port 3000) and `data/devxtrades.db` were not
+touched. Every step below was done in the in-app browser with real clicks / drags; values were read from the engines.
+
+1. Layout control → **2 charts** (BTC/USDT 15m + ETH/USDT 15m).
+2. Chart **B** (ETH) → Indicators → custom length **33** + Enter; width **3 px**, style **dashed**, colour
+   **#ff00aa**; **Remove EMA 100**. Result on **both** charts: EMA 9, 21, 50, 200, 33 (#ff00aa, w3, dashed);
+   EMA 33 value 43809.40 on BTC and 1378.88 on ETH (own candles). `GET /api/v1/state` showed the same profile.
+3. **Server process stopped** (port free). The chart kept updating, because its candles stream straight from
+   Binance's WebSocket to the browser (data version 62 → 65, close moved), so its badge stayed LIVE, which is correct.
+   The top-bar status switched to **DISCONNECTED** at its next status check (it checks every 60 s) because the
+   local API was gone.
+4. **Server started again** on the same database → SQLite still had the profile. The browser's local copy was
+   wiped (from a static page of the same origin, so the save-on-close handler could not re-write it) and the app
+   opened fresh: **2-chart layout and the same 5 EMAs with the same colours / widths / styles on both charts**, i.e.
+   restored from SQLite after a real restart.
+5. Mouse drag into history on chart A: visible bars 402–456 of 500, auto-follow off, "Go to real-time" pill.
+   Right-click → **Refresh chart**: candles + quote + status requested; visible 453–499 (newest candle) with a
+   7-bar right margin, **bar width 8.75 px before and after** (no Fit all), auto-follow on, pill hidden, toast
+   "Chart refreshed · live"; EMAs, layout and 15m unchanged. Next 8 s: data version 24 → 28 while still following.
+6. A second Refresh with the stream open created **0 new WebSocket connections** (constructor counted in the page);
+   the same check is now automated in the refresh-to-live E2E test.
+
+Screenshot: `test-results/ema-refresh/11-manual-after-restart-and-refresh.jpg`.
+
+### 3.6 Environment & API configuration (2026-12-06)
+
+Unit (`src/server/server.test.ts` "env precedence" suite, `src/lib/config/envSpec.test.ts`): `.env.local` beats the
+Settings copy per field and the copy returns as fallback; mixed sources (token from env, account ID from Settings);
+missing account ID names `OANDA_ACCOUNT_ID`; `X_ENABLED` and `OANDA_ENV` overrides incl. invalid values; typed
+(unsaved) values win during Test; OANDA 401 → AUTHENTICATION FAILED, **not retried**, Bearer token from env, practice
+vs live host; foreign account ID named; Alpha Vantage error bodies (per-second limit, daily limit **with key
+redacted**, premium endpoint, invalid key, bad request) and an honest "key cannot be verified" success; any provider
+message echoing the key is scrubbed; keyed provider without key makes **no request**; key health detects a changed
+key without exposing it; every catalogue field maps to a documented variable; no `NEXT_PUBLIC_` secrets.
+
+Scripts, run by hand (scratch folders, never the real files):
+
+| Scenario | Result |
+|---|---|
+| `npm run env:check` on the real `.env.local` | ✅ "Environment OK", exit 0, no value printed |
+| `env:check` on a deliberately broken env (short key, bad `DATA_MODE`/`APP_URL`/`OANDA_ENV`/flag, placeholder token, token without account ID, one VAPID key, bad subject, `NODE_ENV`/`PORT` set, `DHAN_API_KEY`, `NEXT_PUBLIC_SECRET_TOKEN`) | ✅ 10 problems + 4 warnings, each with the fix, exit 1, no value printed |
+| `env:check` with a key that cannot decrypt a saved credential | ✅ "1 of 1 saved credential(s) cannot be decrypted…", exit 1 |
+| `npm run setup`: no file → created from `.env.example` with key; second run → byte-identical; empty `APP_ENCRYPTION_KEY=` line → key appended (was a bug) | ✅ |
+| `npm run vapid` on the new template (empty `WEB_PUSH_PUBLIC_KEY=`) → both keys written, other lines unchanged; second run → "already exist" (was a bug) | ✅ |
+| PowerShell snippet from `ENV_SETUP_HINGLISH.md` → value replaced in place, no BOM, no duplicate | ✅ |
+| Real `.env.local` and `data/devxtrades.db` timestamps after all runs | ✅ unchanged (2026-12-01) |
+
+### 3.7 Twelve Data credit optimisation (2026-12-07)
+
+**How credits were counted.** `e2e/support/twelvedata-mock.mjs` is a test-only `node --import` preload for a
+separate `next start`. It answers `api.twelvedata.com` like the Basic plan (8 credits per calendar minute, 800/day,
+`api-credits-used` / `api-credits-left` headers, `{"code":429,…}` over the limit, "available starting with Grow" for
+XAU/XAG) and logs every upstream request. The assertions count those requests, i.e. the credits really spent, not
+what the app says about itself. With `TD_MOCK_PASSTHROUGH=1` the same preload forwards to the **real** API and logs
+only endpoint, symbol, status and the credit headers (never the key).
+
+**Same scenarios, old build (before) vs new build (after)** — `e2e/twelvedata-credits.spec.ts`, reports in
+`test-results/td-credits/{before,before-ui,before-429,after}.json`:
+
+| Scenario | Before | After |
+|---|---|---|
+| 18 concurrent requests for one chart: 6× EUR/USD 1m candles (limit 500), limit 400, provider=twelvedata, provenance probe, 6× quote, 2 batch quotes (EUR+GBP, GBP+EUR) | **8** upstream `time_series` calls (the whole minute's budget); every quote then refused locally | **3** (1 `time_series`, 1 quote per symbol); identical second burst: **0** |
+| ~2-minute workspace session: EUR/USD 1m, GBP/USD 15m, XAU/USD 1D, EUR/USD 1h + "Forex majors" watchlist (5 pairs) | 18 calls, **8 / 8 / 2 per minute** (budget saturated), **104** requests refused locally, **2** calls for XAU/USD (403 on Basic), every TD quote **STALE** | **12** calls, **3 / 6 / 3 per minute**, **0** refused, **0** for XAU/USD, quotes **LIVE**, every watchlist pair quoted |
+| Provider answers 429 (simulated: 3/min while the headers count to 8, i.e. another app used the key) | 8 calls incl. **5 × 429** (kept calling), no cooldown | **4** calls (3 OK + **1 × 429**), cooldown to next minute + 1 s, 20 more requests (charts + watchlist batches) sent **nothing**; rejected symbols **RATE LIMITED** with the provider's message and **no price**; after the reset **1** call → LIVE |
+| Data & health / Settings / Status show usage | — | "This minute 3 / 8", "Today N / 800", "Provider says x used · y left", plan, cooldown; Twelve Data listed only under Forex in Settings |
+
+**Real key, real credits** (`e2e/twelvedata-real-key.spec.ts`, opt-in; isolated production server on port 3222 with a
+read-only `VACUUM INTO` copy of `data/devxtrades.db` holding the encrypted key saved in Settings; alert worker off;
+report `test-results/td-credits/real-key.json`):
+
+| Scenario | Result |
+|---|---|
+| 2 × 18 duplicate requests (as above) + XAU/USD candles and quote | **3 credits** (headers: used 1 → 3, left 7 → 5); 2nd burst 0; XAU/USD **0 requests**, NOT CONFIGURED with the reason "Twelve Data Basic does not include commodities…"; chart LIVE 500 bars, quote LIVE |
+| 2.5-minute session, same layout + forex watchlist | **15 credits**: 3 / 6 / 6 per minute from this server; max **7** per minute account-wide in the headers (the app on port 3000 shares the key and made 3 requests in that window: its counter 84 → 87); **0 × 429**; quotes LIVE (`last_quote_at`); chart 502 bars |
+| Total spent by this verification | **18 real credits** of 800/day |
+
+Unit: `src/lib/providers/twelvedata.test.ts` (15: in-flight sharing across limits, 50 s quote cache + `last_quote_at`,
+header tracking, 429 as HTTP 200 JSON and as HTTP 429 → cooldown + no retry + nothing sent, daily 429 → 00:00 UTC,
+cached real quote shown RATE LIMITED never LIVE, provider "0 left" stops requests, burst does not invent "0 left",
+2-credit headroom → DELAYED, `end_date` paging cached, SQLite cache across restart, network error not retried →
+DISCONNECTED, gold/silver never on Basic but allowed after a recorded Grow plan, Test records plan + daily usage) and
+`src/lib/client/api.test.ts` (3: StrictMode mount → cleanup → mount = one HTTP request; abort only when every caller
+left; concurrent identical GETs share one fetch).
+
+Not automated: a `next dev` StrictMode run — a second dev server cannot run in this folder while yours runs on port
+3000. Covered instead by the client sharing test above and by the server's in-flight sharing (measured above).
+
+### 3.8 Provider plan crash fix (2026-12-07)
+
+**Bug.** `GET /api/v1/market/quote` → HTTP 500 after the Twelve Data key was saved; the dev log repeated
+`TypeError: Cannot read properties of undefined (reading 'plan')` at `twelveDataPlan (twelvedata.ts:130:25)`. Root cause
+and fix: `PROVIDER_PLAN_CRASH_REPORT.md` (a provider-config object built by older module code, without `options`, was
+returned from the `globalThis` memo after a hot reload; selection was not guarded, so one instrument failed the batch).
+
+**Reproduced first.** `src/lib/providers/provider-errors.test.ts` plants such an object in the memo; before the fix it
+failed with the identical TypeError and stack (twelvedata.ts:130:25 → :138 → index.ts:106 → :113 → :196 → :410).
+
+Unit (`provider-errors.test.ts`, 28 + `api.test.ts`, 4 new):
+
+| Area | Checked |
+|---|---|
+| Root cause | old-shape memo entry is rebuilt; XAU/USD quote → `unavailable` / `PROVIDER_NOT_SUPPORTED`; quote route 200 for a mixed batch; `/market/status` 200 |
+| `options` | invalid JSON, array, number, `null`, empty → `{}`, Basic assumed |
+| Plan info | missing → Basic; non-text → `invalid`; unknown name → no commodities + note; Basic/free vs Grow/Pro/Ultra/Enterprise (any case) |
+| Plan read throws | fail closed + logged; batch of BTC/EUR/XAU still 200 with per-instrument status; status lists all 9 providers, only TD with `error` |
+| Crypto | Binance selected with no keys / TD configured / TD plan unreadable; network failure = DISCONNECTED, never live |
+| Forex | no key: 1m `UNSUPPORTED_TIMEFRAME` naming Frankfurter, 1D → Frankfurter, Test = not configured; Basic key: TD LIVE; invalid key (HTTP 200 + 401 body, and HTTP 401): `AUTH_FAILED`, key never in messages, Test = auth_failed |
+| Commodities | no keys → `NOT_CONFIGURED` naming OANDA / Alpha Vantage / Twelve Data; Basic → `PROVIDER_NOT_SUPPORTED` even when TD is preferred, 0 requests; Basic + OANDA → OANDA (switch reported); Basic + Alpha Vantage → AV for 1D, 1m refused; Grow recorded but provider says "starting with Grow" → `PROVIDER_NOT_SUPPORTED`, not data; heating oil → `DATA_UNAVAILABLE`; unknown id → `DATA_UNAVAILABLE` without failing the batch |
+| Client | HTTP 500 JSON → `ApiError` with the server message, `checkServer` = reachable; HTML 500 → server error without HTML; refused connection → `ServerUnreachableError`; aborts stay AbortError |
+
+E2E `e2e/provider-errors.spec.ts` (7, desktop; three separate production servers with the Basic-plan simulator, which
+now also answers a wrong key exactly like the real API — HTTP 401 JSON, no credit headers, checked 2026-12-07 with a
+made-up key):
+
+| Server | Checked |
+|---|---|
+| Basic key (3223) | crypto / forex / commodities each separately and in one batch (200); XAU/XAG `PROVIDER_NOT_SUPPORTED`, heating oil `DATA_UNAVAILABLE`; status: TD plan basic, asset classes forex only; **0** gold/silver requests. UI: gold chart UNAVAILABLE with the reason + OANDA, source picker "auto (none available)", TD "(not on this plan)", no server banner; EUR/USD LIVE on the same key. Browser: HTTP 500 → "server is running but its status check failed: …" + ERROR badge; refused connection → "Cannot reach the DEVXTRADES server" + DISCONNECTED |
+| Invalid key (3224) | EUR/USD quote and candles `AUTH_FAILED` with the provider's message, no key in it; Settings Test = auth_failed; gold still not requested; crypto unaffected; status 200. UI: ERROR badge + reason, no server banner |
+| No key (3225) | EUR/USD 1m `UNSUPPORTED_TIMEFRAME` (Frankfurter), gold `NOT_CONFIGURED` naming the three providers, Test = not configured, **0** Twelve Data requests. UI: NOT CONFIGURED + Settings link |
+
+Screenshots: `test-results/provider-errors/`. Real keys: see the summary table (3 Twelve Data credits, at most 1 Alpha Vantage
+request). The running `npm run dev` on port 3000 picked the fix up by hot reload: `/market/status` answers 200 and
+no `reading 'plan'` error was logged after the fix.
 
 ## 4. Live provider verification (2026-12-01, this PC)
 
@@ -66,10 +287,23 @@ Screenshots: `test-results/screens/*.png` (regenerated on every run).
 | OANDA | host reachable, 401 without token ✅ (practice account not available) |
 | Alpha Vantage | demo key limitation confirmed; real key not available — **not live-verified** |
 
+Re-check 2026-12-06 (invalid keys on purpose — see `FREE_API_RESEARCH.md` §1):
+
+| Provider | Result |
+|---|---|
+| Twelve Data, fake key | HTTP 401 "apikey parameter is incorrect" → **AUTHENTICATION FAILED** (via `.env.local`, E2E) |
+| Twelve Data `/economic_calendar` | **404** → calendar module now "unavailable" |
+| OANDA practice, fake token | `/v3/accounts` HTTP 401 → **AUTHENTICATION FAILED** (E2E); malformed account ID → HTTP 400 (now diagnosed) |
+| Alpha Vantage, fake key | **HTTP 200 with real data** on `CURRENCY_EXCHANGE_RATE`, `FX_DAILY`, `GOLD_SILVER_SPOT` → keys are not verifiable; burst → "1 request per second" → RATE LIMITED |
+| Keyed providers with a **real** key | **NOT TESTED** — no real key / OANDA account was supplied |
+
 ## 5. Not covered by automation
 
-- Real OANDA / Twelve Data / Alpha Vantage accounts (no keys) — use Settings → Test connection.
+- Real OANDA / Twelve Data / Alpha Vantage accounts (no keys supplied) — **NOT TESTED**. After adding a key: `npm run providers:check`.
 - Web Push delivery to a real notification centre (needs `npm run vapid` + permission prompt).
 - Physical phones/tablets (emulated only).
-- Every one of the 47 drawing tools individually (7 representative tools in E2E, catalogue + maths unit-tested,
-  others checked visually during development).
+- Gold / forex intraday EMA **values** on real data (no free key / OANDA account here; settings sync is tested).
+- A real provider outage (simulated in E2E by closing the WebSocket and aborting the market API).
+- Refresh-to-live through the touch long-press menu (same code path; the long-press menu itself is tested).
+- Two-finger pinch (implemented; Playwright cannot synthesise a reliable two-finger gesture) and entering
+  fullscreen (headless Chromium).

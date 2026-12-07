@@ -5,6 +5,7 @@ import { useStatus } from "@/hooks/useStatus";
 import { useAppStore } from "@/store/useAppStore";
 import { StatusBadge } from "./ui";
 import { Icon } from "./icons";
+import { ProviderUsageView } from "./ProviderUsage";
 
 interface ProbeResult {
   ok: boolean;
@@ -57,6 +58,16 @@ export function StatusPage() {
       </div>
 
       {error ? <p className="text-[11px] text-[var(--down)]">{error}</p> : null}
+
+      {(status?.providers ?? []).some((p) => p.configured && p.usage && (p.usage.perMinute || p.usage.perDay)) ? (
+        <div className="grid gap-2 md:grid-cols-2">
+          {(status?.providers ?? [])
+            .filter((p) => p.configured && p.usage && (p.usage.perMinute || p.usage.perDay))
+            .map((p) => (
+              <ProviderUsageView key={p.provider} usage={p.usage!} plan={p.plan} />
+            ))}
+        </div>
+      ) : null}
 
       <div className="overflow-auto rounded-md border border-[var(--border)]">
         <table className="grid-table">

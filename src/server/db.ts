@@ -1,7 +1,15 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { MIGRATIONS } from "./migrations";
+import { MIGRATIONS, type Migration } from "./migrations";
+import { migrateEmaInDatabase } from "@/lib/chart/emaProfile";
+
+/** Data steps referenced by migrations (run inside the migration's transaction). */
+export const DATA_STEPS: Record<NonNullable<Migration["data"]>, (db: DatabaseSync) => void> = {
+  "global-ema-profile": (db) => {
+    migrateEmaInDatabase(db);
+  },
+};
 
 /**
  * Single local SQLite database (Node's built-in `node:sqlite`, no native build, no server process).
@@ -32,6 +40,7 @@ export function migrate(db: DatabaseSync): number {
     db.exec("BEGIN");
     try {
       db.exec(m.sql);
+      if (m.data) DATA_STEPS[m.data](db);
       db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
         m.version,
         m.name,

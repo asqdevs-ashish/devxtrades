@@ -1,38 +1,70 @@
 import { getDb } from "./db";
 import { decryptSecret, encryptSecret, SecretKeyError, secretHint } from "./secrets";
 import { catalogEntry, PROVIDER_CATALOG, type ProviderKey } from "@/lib/providers/catalog";
+import { encryptionKeyFormat, parseEnvBoolean, PROVIDER_ENV, type EncryptionKeyFormat } from "@/lib/config/envSpec";
 
 /**
  * Provider configuration + encrypted credential store (SQLite).
  *
+ * Precedence (per credential field, see ENVIRONMENT_SETUP.md §4):
+ *   1. a non-empty value in the environment (`.env.local`, e.g. OANDA_API_KEY)
+ *   2. the AES-256-GCM encrypted value saved in Settings → Data Providers
+ *   3. nothing → public providers need none; keyed providers report what is missing.
+ * Explicit `X_ENABLED=true|false` and `OANDA_ENV` in the environment also beat the Settings toggle / selector.
+ *
  * Read path used by adapters is synchronous (node:sqlite is synchronous) and memoised; any write invalidates
  * the memo so a saved key is used by the very next market-data request — no restart required.
- *
- * Legacy env variables (OANDA_API_KEY …) are still honoured as a fallback so older setups keep working,
- * but the Settings UI is the supported way to add keys.
  */
+export type CredentialSource = "env" | "settings" | "public" | "none";
+export type SettingSource = "env" | "settings" | "default";
+
+/**
+ * Version of the ProviderRuntimeConfig shape. Bump it whenever a field is added or changes meaning.
+ *
+ * Why: the memo below lives on globalThis so every route bundle shares it, and globalThis survives `next dev` hot
+ * reloads. Objects built by an OLDER version of this module (or by a module instance that is still running old code,
+ * such as a timer started at boot) therefore stay in the memo after a code change. Without this check the newer code
+ * received them as-is: the 2026-12 crash "Cannot read properties of undefined (reading 'plan')" in twelveDataPlan()
+ * was a pre-`options` config object returned from the memo after Twelve Data was configured.
+ */
+export const PROVIDER_CONFIG_SHAPE = 2;
+
 export interface ProviderRuntimeConfig {
+  /** PROVIDER_CONFIG_SHAPE of the code that built this object; any other value is rebuilt, never used. */
+  shape: number;
   provider: ProviderKey;
   enabled: boolean;
   environment: string | null;
   credentials: Record<string, string>;
   /** Fields that could not be decrypted (key changed). */
   undecryptable: string[];
-  source: "settings" | "env" | "none";
+  /** Where the credentials in use come from (env wins if any field comes from the environment). */
+  source: CredentialSource;
+  /** field → where the value in use comes from. */
+  fieldSources: Record<string, "env" | "settings">;
+  /** Encrypted Settings copies that exist but are not used because the environment supplies the field. */
+  shadowed: string[];
+  enabledSource: SettingSource;
+  environmentSource: SettingSource;
+  /** Environment values that were ignored because they are invalid (e.g. OANDA_ENV=demo). */
+  envIssues: string[];
+  /** Non-secret facts learned about the account (provider_config.options_json), e.g. Twelve Data `plan`. Always an object. */
+  options: Record<string, unknown>;
 }
 
-const ENV_FALLBACK: Partial<Record<ProviderKey, { enabled?: string; env?: string; fields: Record<string, string> }>> = {
-  oanda: { enabled: "OANDA_ENABLED", env: "OANDA_ENV", fields: { apiKey: "OANDA_API_KEY", accountId: "OANDA_ACCOUNT_ID" } },
-  twelvedata: { enabled: "TWELVEDATA_ENABLED", fields: { apiKey: "TWELVEDATA_API_KEY" } },
-  alphavantage: { enabled: "ALPHAVANTAGE_ENABLED", fields: { apiKey: "ALPHAVANTAGE_API_KEY" } },
-};
-
-const KEYLESS_ENV_TOGGLE: Partial<Record<ProviderKey, string>> = {
-  binance: "BINANCE_ENABLED",
-  "binance-futures": "BINANCE_FUTURES_ENABLED",
-  coinbase: "COINBASE_ENABLED",
-  kraken: "KRAKEN_ENABLED",
-};
+/** True only for objects built by the current code (see PROVIDER_CONFIG_SHAPE). */
+function isCurrentConfig(value: unknown): value is ProviderRuntimeConfig {
+  if (!value || typeof value !== "object") return false;
+  const c = value as Partial<ProviderRuntimeConfig>;
+  return (
+    c.shape === PROVIDER_CONFIG_SHAPE &&
+    typeof c.credentials === "object" &&
+    c.credentials !== null &&
+    typeof c.options === "object" &&
+    c.options !== null &&
+    !Array.isArray(c.options)
+  );
+}
 
 type Memo = Map<string, ProviderRuntimeConfig>;
 const g = globalThis as unknown as { __devxProviderMemo?: Memo };
@@ -48,10 +80,11 @@ interface ConfigRow {
   provider: string;
   enabled: number;
   environment: string | null;
-  options_json: string;
+  options_json: string | null;
   last_test_at: number | null;
   last_test_ok: number | null;
   last_test_message: string | null;
+  last_test_status: string | null;
   last_success_at: number | null;
   updated_at: number;
 }
@@ -66,52 +99,107 @@ function readRow(provider: string): ConfigRow | undefined {
 
 export function getProviderConfig(provider: ProviderKey): ProviderRuntimeConfig {
   const hit = memo.get(provider);
-  if (hit) return hit;
+  if (isCurrentConfig(hit)) return hit;
   const entry = catalogEntry(provider);
+  const envMap = PROVIDER_ENV[provider];
   const row = readRow(provider);
   const credentials: Record<string, string> = {};
+  const fieldSources: Record<string, "env" | "settings"> = {};
   const undecryptable: string[] = [];
-  let source: ProviderRuntimeConfig["source"] = "none";
+  const shadowed: string[] = [];
+  const envIssues: string[] = [];
 
-  if (row) {
-    let creds: Array<{ field: string; ciphertext: string }> = [];
+  // Encrypted Settings copies (fallback).
+  let creds: Array<{ field: string; ciphertext: string }> = [];
+  try {
+    creds = getDb()
+      .prepare("SELECT field, ciphertext FROM provider_credentials WHERE provider = ?")
+      .all(provider) as Array<{ field: string; ciphertext: string }>;
+  } catch {
+    creds = [];
+  }
+  const fromSettings: Record<string, string> = {};
+  const settingsUndecryptable: string[] = [];
+  for (const c of creds) {
     try {
-      creds = getDb()
-        .prepare("SELECT field, ciphertext FROM provider_credentials WHERE provider = ?")
-        .all(provider) as Array<{ field: string; ciphertext: string }>;
-    } catch {
-      creds = [];
+      fromSettings[c.field] = decryptSecret(c.ciphertext);
+    } catch (err) {
+      if (err instanceof SecretKeyError) settingsUndecryptable.push(c.field);
     }
-    for (const c of creds) {
-      try {
-        credentials[c.field] = decryptSecret(c.ciphertext);
-      } catch (err) {
-        if (err instanceof SecretKeyError) undecryptable.push(c.field);
-      }
-    }
-    source = "settings";
   }
 
-  let enabled = row ? row.enabled === 1 : true;
-  let environment = row?.environment ?? null;
-
-  const fallback = ENV_FALLBACK[provider];
-  if (fallback && !row) {
-    const envEnabled = fallback.enabled ? process.env[fallback.enabled] : undefined;
-    for (const [field, envName] of Object.entries(fallback.fields)) {
-      const v = process.env[envName]?.trim();
-      if (v) credentials[field] = v;
+  // Environment values win per field.
+  for (const f of entry?.fields ?? []) {
+    const envName = envMap?.fields[f.key];
+    const envValue = envName ? process.env[envName]?.trim() : undefined;
+    const hasStored = f.key in fromSettings || settingsUndecryptable.includes(f.key);
+    if (envValue) {
+      credentials[f.key] = envValue;
+      fieldSources[f.key] = "env";
+      if (hasStored) shadowed.push(f.key);
+    } else if (f.key in fromSettings) {
+      credentials[f.key] = fromSettings[f.key];
+      fieldSources[f.key] = "settings";
+    } else if (settingsUndecryptable.includes(f.key)) {
+      undecryptable.push(f.key);
     }
-    if (Object.keys(credentials).length) source = "env";
-    enabled = envEnabled === undefined ? true : envEnabled === "true";
-    environment = fallback.env ? process.env[fallback.env] ?? null : null;
   }
-  const toggle = KEYLESS_ENV_TOGGLE[provider];
-  if (toggle && !row && process.env[toggle] === "false") enabled = false;
+  const sources = Object.values(fieldSources);
+  const source: CredentialSource = !entry?.fields.length
+    ? "public"
+    : sources.includes("env")
+      ? "env"
+      : sources.includes("settings")
+        ? "settings"
+        : "none";
 
-  if (entry?.environments && !environment) environment = entry.environments[0].id;
+  // Enabled: explicit environment flag → Settings toggle → enabled by default.
+  let enabled = true;
+  let enabledSource: SettingSource = "default";
+  const flag = envMap ? parseEnvBoolean(process.env[envMap.enabled]) : undefined;
+  if (flag === "invalid") envIssues.push(`${envMap!.enabled} must be true or false (ignored)`);
+  if (typeof flag === "boolean") {
+    enabled = flag;
+    enabledSource = "env";
+  } else if (row) {
+    // (A row created only by a connection test has enabled = 1, the same as the default.)
+    enabled = row.enabled === 1;
+    enabledSource = "settings";
+  }
 
-  const config: ProviderRuntimeConfig = { provider, enabled, environment, credentials, undecryptable, source };
+  // Environment (OANDA practice / live): OANDA_ENV → Settings selector → first catalogue entry.
+  let environment: string | null = null;
+  let environmentSource: SettingSource = "default";
+  if (entry?.environments) {
+    const envName = envMap?.environment;
+    const envValue = envName ? process.env[envName]?.trim().toLowerCase() : undefined;
+    if (envValue && entry.environments.some((e) => e.id === envValue)) {
+      environment = envValue;
+      environmentSource = "env";
+    } else {
+      if (envValue) envIssues.push(`${envName} must be one of ${entry.environments.map((e) => e.id).join(", ")} (ignored)`);
+      if (row?.environment && entry.environments.some((e) => e.id === row.environment)) {
+        environment = row.environment;
+        environmentSource = "settings";
+      } else environment = entry.environments[0].id;
+    }
+  }
+
+  const config: ProviderRuntimeConfig = {
+    shape: PROVIDER_CONFIG_SHAPE,
+    provider,
+    enabled,
+    environment,
+    credentials,
+    undecryptable,
+    source,
+    fieldSources,
+    shadowed,
+    enabledSource,
+    environmentSource,
+    envIssues,
+    options: parseOptions(row?.options_json),
+  };
   memo.set(provider, config);
   return config;
 }
@@ -121,13 +209,21 @@ export function missingCredentials(provider: ProviderKey): string[] {
   const entry = catalogEntry(provider);
   const cfg = getProviderConfig(provider);
   const missing: string[] = [];
-  if (!cfg.enabled) missing.push(`${entry?.label ?? provider} is disabled in Settings`);
+  if (!cfg.enabled) {
+    const flag = PROVIDER_ENV[provider]?.enabled;
+    missing.push(
+      cfg.enabledSource === "env" && flag
+        ? `${entry?.label ?? provider} is disabled by ${flag}=false in .env.local`
+        : `${entry?.label ?? provider} is disabled in Settings`,
+    );
+  }
   for (const f of entry?.fields ?? []) {
     if (f.required && !cfg.credentials[f.key]) {
+      const envName = PROVIDER_ENV[provider]?.fields[f.key];
       missing.push(
         cfg.undecryptable.includes(f.key)
           ? `${entry?.label} ${f.label} (re-enter: encryption key changed)`
-          : `${entry?.label} ${f.label}`,
+          : `${entry?.label} ${f.label}${envName ? ` (${envName} in .env.local, or Settings)` : ""}`,
       );
     }
   }
@@ -219,6 +315,36 @@ export async function withTemporaryCredentials<T>(
   }
 }
 
+/** options_json → plain object. NULL, empty, invalid JSON, arrays and scalars all become {} (never undefined). */
+function parseOptions(json: string | null | undefined): Record<string, unknown> {
+  if (typeof json !== "string" || !json.trim()) return {};
+  try {
+    const v = JSON.parse(json) as unknown;
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Store a NON-SECRET fact about the provider account in provider_config.options_json (e.g. the Twelve Data plan
+ * reported by its /api_usage endpoint during a connection test). Never use this for credentials.
+ */
+export function setProviderOption(provider: ProviderKey, key: string, value: unknown): void {
+  const options = { ...parseOptions(readRow(provider)?.options_json), [key]: value };
+  try {
+    getDb()
+      .prepare(
+        `INSERT INTO provider_config (provider, enabled, updated_at, options_json) VALUES (?, 1, ?, ?)
+         ON CONFLICT(provider) DO UPDATE SET options_json = excluded.options_json`,
+      )
+      .run(provider, Date.now(), JSON.stringify(options));
+  } catch {
+    /* best effort */
+  }
+  invalidateProviderConfig(provider);
+}
+
 export function removeProviderConfig(provider: ProviderKey): void {
   const db = getDb();
   db.prepare("DELETE FROM provider_credentials WHERE provider = ?").run(provider);
@@ -227,15 +353,15 @@ export function removeProviderConfig(provider: ProviderKey): void {
   invalidateProviderConfig(provider);
 }
 
-export function recordTestResult(provider: ProviderKey, ok: boolean, message: string): void {
+export function recordTestResult(provider: ProviderKey, ok: boolean, message: string, status: string | null = null): void {
   const db = getDb();
   const now = Date.now();
   db.prepare(
-    `INSERT INTO provider_config (provider, enabled, updated_at, last_test_at, last_test_ok, last_test_message)
-     VALUES (?, 1, ?, ?, ?, ?)
+    `INSERT INTO provider_config (provider, enabled, updated_at, last_test_at, last_test_ok, last_test_message, last_test_status)
+     VALUES (?, 1, ?, ?, ?, ?, ?)
      ON CONFLICT(provider) DO UPDATE SET last_test_at = excluded.last_test_at, last_test_ok = excluded.last_test_ok,
-       last_test_message = excluded.last_test_message`,
-  ).run(provider, now, now, ok ? 1 : 0, message.slice(0, 500));
+       last_test_message = excluded.last_test_message, last_test_status = excluded.last_test_status`,
+  ).run(provider, now, now, ok ? 1 : 0, message.slice(0, 500), status);
   if (ok) markProviderSuccess(provider);
   invalidateProviderConfig(provider);
 }
@@ -264,12 +390,25 @@ export interface ProviderPublicState {
   environment: string | null;
   configured: boolean;
   missing: string[];
-  credentialSource: ProviderRuntimeConfig["source"];
-  /** field → masked hint (never the secret). */
+  credentialSource: CredentialSource;
+  /** field → where the value in use comes from ("env" | "settings"). */
+  fieldSources: Record<string, "env" | "settings">;
+  /** field → environment variable that configures it (OANDA_API_KEY …). */
+  envVars: Record<string, string>;
+  /** Environment variable for the enable flag / environment selector. */
+  enabledVar: string | null;
+  environmentVar: string | null;
+  enabledSource: SettingSource;
+  environmentSource: SettingSource;
+  /** Fields with an encrypted Settings copy that is currently overridden by .env.local. */
+  shadowed: string[];
+  envIssues: string[];
+  /** field → masked hint of the ENCRYPTED copy saved in Settings (never the secret, never an env value). */
   storedFields: Record<string, string>;
   lastTestAt: number | null;
   lastTestOk: boolean | null;
   lastTestMessage: string | null;
+  lastTestStatus: string | null;
   lastSuccessAt: number | null;
 }
 
@@ -287,7 +426,7 @@ export function providerPublicStates(): ProviderPublicState[] {
     }
     const storedFields: Record<string, string> = {};
     for (const h of hints) storedFields[h.field] = h.hint ?? "••••";
-    if (cfg.source === "env") for (const k of Object.keys(cfg.credentials)) storedFields[k] = "from .env.local";
+    const envMap = PROVIDER_ENV[entry.id];
     return {
       id: entry.id,
       enabled: cfg.enabled,
@@ -295,11 +434,59 @@ export function providerPublicStates(): ProviderPublicState[] {
       configured: missingCredentials(entry.id).length === 0,
       missing: missingCredentials(entry.id),
       credentialSource: cfg.source,
+      fieldSources: cfg.fieldSources,
+      envVars: { ...(envMap?.fields ?? {}) },
+      enabledVar: envMap?.enabled ?? null,
+      environmentVar: envMap?.environment ?? null,
+      enabledSource: cfg.enabledSource,
+      environmentSource: cfg.environmentSource,
+      shadowed: cfg.shadowed,
+      envIssues: cfg.envIssues,
       storedFields,
       lastTestAt: row?.last_test_at ?? null,
       lastTestOk: row?.last_test_ok === null || row?.last_test_ok === undefined ? null : row.last_test_ok === 1,
       lastTestMessage: row?.last_test_message ?? null,
+      lastTestStatus: row?.last_test_status ?? null,
       lastSuccessAt: Math.max(successInMemory.get(entry.id) ?? 0, row?.last_success_at ?? 0) || null,
     };
   });
+}
+
+export interface EncryptionKeyHealth {
+  present: boolean;
+  format: EncryptionKeyFormat;
+  /** Encrypted credentials saved in Settings. */
+  storedCount: number;
+  /** null when nothing is stored; false when the current key cannot decrypt them (key was changed). */
+  decryptsStored: boolean | null;
+  message: string;
+}
+
+/** Validates APP_ENCRYPTION_KEY without ever exposing it: format + a real decryption of one stored credential. */
+export function encryptionKeyHealth(): EncryptionKeyHealth {
+  const format = encryptionKeyFormat(process.env.APP_ENCRYPTION_KEY);
+  let rows: Array<{ ciphertext: string }> = [];
+  try {
+    rows = getDb().prepare("SELECT ciphertext FROM provider_credentials").all() as Array<{ ciphertext: string }>;
+  } catch {
+    rows = [];
+  }
+  let decryptsStored: boolean | null = null;
+  if (rows.length && format !== "missing") {
+    try {
+      decryptSecret(rows[0].ciphertext);
+      decryptsStored = true;
+    } catch {
+      decryptsStored = false;
+    }
+  }
+  const message =
+    format === "missing"
+      ? "APP_ENCRYPTION_KEY is missing: run `npm run setup` and restart. Public providers still work; keys cannot be saved in Settings."
+      : decryptsStored === false
+        ? "APP_ENCRYPTION_KEY does not match the key used to save credentials in Settings (it was changed). Restore the old .env.local or re-enter the keys."
+        : format === "passphrase" || format === "too-short"
+          ? "APP_ENCRYPTION_KEY is a passphrase, not a 32-byte base64/hex key. It works (SHA-256 derived) and is kept so saved keys stay readable."
+          : "APP_ENCRYPTION_KEY is valid (32-byte key).";
+  return { present: format !== "missing", format, storedCount: rows.length, decryptsStored, message };
 }

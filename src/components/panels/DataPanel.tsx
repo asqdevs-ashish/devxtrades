@@ -5,6 +5,7 @@ import { useStatus } from "@/hooks/useStatus";
 import { useAppStore } from "@/store/useAppStore";
 import { getInstrument } from "@/lib/market/instruments";
 import { formatCompact } from "@/lib/market/sessions";
+import { LiveProviderUsage } from "@/components/ProviderUsage";
 
 interface SourcesResponse {
   instrumentId: string;
@@ -110,6 +111,11 @@ export function DataPanel({ instrumentId, timeframe }: { instrumentId: string; t
       </div>
 
       <div className="scroll-area max-h-[62vh] space-y-2">
+        {(status?.providers ?? [])
+          .filter((p) => p.configured && p.usage && (p.usage.perMinute || p.usage.perDay))
+          .map((p) => (
+            <LiveProviderUsage key={p.provider} provider={p.provider} initial={p.usage} plan={p.plan} />
+          ))}
         <div className="rounded-md border border-[var(--border)] p-3">
           <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
             Data provenance — current chart
@@ -138,7 +144,8 @@ export function DataPanel({ instrumentId, timeframe }: { instrumentId: string; t
           <ul className="list-disc space-y-1 pl-4 text-[10px] text-[var(--text-muted)]">
             <li>Crypto: browser connects directly to Binance public kline/bookTicker WebSocket streams (keyless).</li>
             <li>Coinbase / Kraken: server-side REST polling; chart refreshes on a 30s cadence and is labelled accordingly.</li>
-            <li>Forex &amp; commodities: only through a configured OANDA or Twelve Data key — otherwise NOT CONFIGURED.</li>
+            <li>Forex &amp; commodities: only through a configured OANDA or Twelve Data key — otherwise NOT CONFIGURED. Twelve Data Basic serves forex only (no gold/silver).</li>
+            <li>Twelve Data credits (8/min, 800/day on Basic): shared server cache, quotes at most once a minute, cooldown after a 429.</li>
             <li>DEMO mode uses a deterministic simulator and is always badged; it never fills gaps in live data.</li>
             <li>No synthetic price is ever returned while claiming to be live.</li>
           </ul>

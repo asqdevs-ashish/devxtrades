@@ -35,7 +35,7 @@ export function Toaster() {
   const dismiss = useToastStore((s) => s.dismiss);
   if (!toasts.length) return null;
   return (
-    <div className="pointer-events-none fixed right-2 top-12 z-[80] flex w-[min(360px,calc(100vw-16px))] flex-col gap-1.5">
+    <div aria-live="polite" data-testid="toasts" className="pointer-events-none fixed right-2 top-12 z-[80] flex w-[min(360px,calc(100vw-16px))] flex-col gap-1.5">
       {toasts.map((t) => {
         const color =
           t.tone === "up" ? "var(--up)" : t.tone === "down" ? "var(--down)" : t.tone === "warn" ? "var(--warn)" : "var(--accent)";
@@ -46,7 +46,7 @@ export function Toaster() {
             style={{ borderColor: color }}
           >
             <span style={{ color }} className="mt-0.5">
-              <Icon name={t.tone === "warn" ? "bell" : "check"} size={14} />
+              <Icon name={t.tone === "warn" ? "bell" : t.tone === "down" ? "x" : "check"} size={14} />
             </span>
             <div className="min-w-0 flex-1">
               <p className="text-[12px] font-medium">{t.title}</p>

@@ -79,8 +79,9 @@ export function Screener() {
               timeframe,
               limit: 260,
               mode: settings.dataMode,
+              priority: "low",
             });
-            if (series.status === "not_configured") {
+            if (series.status === "not_configured" || series.status === "unavailable") {
               notConfigured++;
               return null;
             }

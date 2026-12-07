@@ -2,9 +2,10 @@
 
 import { useMemo, useState } from "react";
 import { INDICATORS, defaultParams } from "@/lib/indicators";
-import { DEFAULT_EMAS, useAppStore, type IndicatorConfig } from "@/store/useAppStore";
+import { useAppStore, type IndicatorConfig } from "@/store/useAppStore";
 import { Btn, Modal, NumberInput, Select } from "../ui";
 import { Icon } from "../icons";
+import { GlobalEmaEditor } from "./GlobalEmaEditor";
 
 const CATEGORIES = ["Moving Averages", "Trend", "Momentum", "Volatility", "Volume", "Price & Levels"] as const;
 const EMA_COLORS = ["#38bdf8", "#f59e0b", "#a78bfa", "#22c55e", "#ef4444", "#ec4899", "#14b8a6", "#eab308"];
@@ -31,9 +32,8 @@ export function IndicatorManager({
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<(typeof CATEGORIES)[number] | "All">("All");
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [customLength, setCustomLength] = useState(34);
   const [templateName, setTemplateName] = useState("");
-  const indicatorTemplates = useAppStore((s) => s.indicatorTemplates);
+  const indicatorTemplates = useAppStore((s) => s.indicatorTemplates).filter((t) => t.kind !== "ema");
   const chartTemplates = useAppStore((s) => s.chartTemplates);
   const saveIndicatorTemplate = useAppStore((s) => s.saveIndicatorTemplate);
   const applyIndicatorTemplate = useAppStore((s) => s.applyIndicatorTemplate);
@@ -42,6 +42,8 @@ export function IndicatorManager({
   const applyChartTemplate = useAppStore((s) => s.applyChartTemplate);
   const deleteChartTemplate = useAppStore((s) => s.deleteChartTemplate);
 
+  /** EMAs are edited in the global EMA section; this list is the chart's own indicators. */
+  const chartOnly = configs.filter((c) => !c.global);
   const filtered = useMemo(
     () =>
       INDICATORS.filter(
@@ -111,39 +113,10 @@ export function IndicatorManager({
               ))}
             </div>
           ) : (
-            <p className="text-[11px] text-[var(--text-muted)]">No templates yet. Set up your EMAs, then save them here to reuse on any chart.</p>
+            <p className="text-[11px] text-[var(--text-muted)]">No templates yet. Save this chart&apos;s indicators (plus the global EMAs) to reuse them on any chart.</p>
           )}
         </div>
-        <div className="rounded-md border border-[var(--border)] bg-[var(--panel-2)] p-3">
-          <div className="mb-2 flex items-center justify-between">
-            <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              EMA quick add (primary indicator)
-            </h4>
-            <div className="flex items-center gap-2">
-              <NumberInput value={customLength} onChange={setCustomLength} min={1} max={2000} className="w-20" />
-              <Btn variant="primary" onClick={() => onAdd(`__ema_${customLength}`)}>
-                <Icon name="plus" size={13} /> EMA {customLength}
-              </Btn>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {DEFAULT_EMAS.map((e) => {
-              const active = configs.some((c) => c.indicatorId === "ema" && Number(c.params.length) === e.length);
-              return (
-                <button
-                  key={e.length}
-                  className={`btn ${active ? "btn-active" : ""}`}
-                  style={active ? { color: e.color, borderColor: e.color } : { color: e.color }}
-                  onClick={() => onAdd(`__ema_${e.length}`)}
-                  title={active ? "Already added — click to add another instance" : `Add EMA ${e.length}`}
-                >
-                  EMA {e.length}
-                </button>
-              );
-            })}
-            <Btn onClick={() => onAdd("__ema")}>Custom EMA…</Btn>
-          </div>
-        </div>
+        <GlobalEmaEditor chartKey={chartKey} />
 
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -181,13 +154,13 @@ export function IndicatorManager({
 
         <div>
           <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            On this chart ({configs.length})
+            This chart only ({chartOnly.length})
           </h4>
           <div className="scroll-area max-h-[36vh] rounded-md border border-[var(--border)]">
-            {configs.length === 0 ? (
-              <p className="p-3 text-[11px] text-[var(--text-muted)]">No indicators on this chart.</p>
+            {chartOnly.length === 0 ? (
+              <p className="p-3 text-[11px] text-[var(--text-muted)]">No chart-specific indicators. (Global EMAs are listed above.)</p>
             ) : null}
-            {configs.map((cfg) => {
+            {chartOnly.map((cfg) => {
               const def = INDICATORS.find((i) => i.id === cfg.indicatorId);
               if (!def) return null;
               const isOpen = expanded === cfg.id;

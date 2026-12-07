@@ -19,48 +19,69 @@ import {
   VARIABLE_POINTS,
 } from "./drawings";
 import type {
+  ChartContextInfo,
   ChartMeta,
   ChartOptions,
   ChartPoint,
   ChartTheme,
   ChartType,
+  ChartViewState,
+  DraftProgress,
   Drawing,
   HoverInfo,
   IndicatorInstance,
   PaneRect,
+  PriceScaleState,
   ScaleMode,
 } from "./types";
 
 const AXIS_W = 76;
 const TIME_H = 26;
 const LEGEND_H = 22;
-const MIN_PANE_H = 62;
+const MIN_MAIN_H = 120;
+const MIN_SUB_H = 40;
+/** Pixel band around a pane boundary that grabs the separator. */
+const SEPARATOR_GRAB = 4;
+const MIN_BAR_W = 0.5;
+const MAX_BAR_W = 80;
+const LONG_PRESS_MS = 550;
 
 const DARK: ChartTheme = {
   background: "#0b1220",
   grid: "#16202f",
   text: "#cbd5e1",
-  textMuted: "#64748b",
+  textMuted: "#7b8aa0",
   border: "#1e293b",
   up: "#22c55e",
   down: "#ef4444",
   crosshair: "#64748b",
   selection: "#38bdf8",
   watermark: "rgba(148,163,184,0.07)",
+  labelBg: "#334155",
+  labelText: "#f8fafc",
+  hover: "rgba(56,189,248,0.55)",
+  drawing: "#38bdf8",
 };
 
 const LIGHT: ChartTheme = {
   background: "#ffffff",
   grid: "#eef2f7",
   text: "#0f172a",
-  textMuted: "#64748b",
-  border: "#e2e8f0",
+  textMuted: "#5b6b80",
+  border: "#dfe5ee",
   up: "#16a34a",
   down: "#dc2626",
-  crosshair: "#94a3b8",
+  crosshair: "#8a97a8",
   selection: "#0284c7",
   watermark: "rgba(15,23,42,0.05)",
+  labelBg: "#1e293b",
+  labelText: "#ffffff",
+  hover: "rgba(2,132,199,0.5)",
+  drawing: "#2563eb",
 };
+
+/** Text colours that were stored as "theme default" by earlier versions: rendered with the current theme's text colour. */
+const THEME_TEXT_DEFAULTS = new Set(["#cbd5e1", "#0f172a", "#e2e8f0"]);
 
 export function themeFor(mode: "dark" | "light"): ChartTheme {
   return mode === "dark" ? DARK : LIGHT;
@@ -68,20 +89,55 @@ export function themeFor(mode: "dark" | "light"): ChartTheme {
 
 export interface EngineCallbacks {
   onHover?: (info: HoverInfo | null) => void;
-  onDrawingsChange?: (drawings: Drawing[]) => void;
+  /** `commit` is false for intermediate states of a drag (preview only) and true once per finished user action. */
+  onDrawingsChange?: (drawings: Drawing[], commit: boolean) => void;
   onSelectionChange?: (id: string | null) => void;
-  onDraftChange?: (active: boolean) => void;
+  onDraftChange?: (progress: DraftProgress | null) => void;
+  /** Engine changed the active tool itself (auto-return to cursor, Escape, right-click cancel). */
+  onToolChange?: (tool: string) => void;
   onViewChange?: (visibleBars: number) => void;
+  /** Debounced: fired once the user stopped panning / zooming / scaling. */
+  onViewStateChange?: (view: ChartViewState) => void;
+  onRealtimeChange?: (atRealtime: boolean) => void;
+  onPaneWeightsChange?: (weights: Record<string, number>) => void;
   onRequestText?: (drawing: Drawing) => void;
+  onContextMenu?: (info: ChartContextInfo) => void;
+  /** The user scrolled to the oldest loaded bar: ask the data layer for older history. */
+  onNeedHistory?: (oldestTime: number) => void;
+}
+
+type Region =
+  | { kind: "plot"; paneIndex: number }
+  | { kind: "priceAxis"; paneIndex: number }
+  | { kind: "timeAxis" }
+  | { kind: "corner" }
+  | { kind: "separator"; index: number }
+  | { kind: "none" };
+
+interface HitGeometry {
+  segs: Array<[number, number, number, number]>;
+  rects: Array<[number, number, number, number]>;
+  polys: Array<Array<{ x: number; y: number }>>;
+  circles: Array<[number, number, number]>;
+  ellipses: Array<[number, number, number, number]>;
+  /** Half-circle rings: cx, cy, r, side (-1 upper half, 1 lower half). */
+  rings: Array<[number, number, number, number]>;
 }
 
 interface DragState {
-  mode: "pan" | "point" | "object" | "draft";
+  mode: "pan" | "point" | "object" | "priceAxis" | "timeAxis" | "separator";
   startX: number;
   startY: number;
   startOffset: number;
+  startBarWidth: number;
+  moved: boolean;
   pointIndex?: number;
   original?: Drawing;
+  paneId?: string;
+  startScale?: { min: number; max: number };
+  separatorIndex?: number;
+  startHeights?: number[];
+  log?: boolean;
 }
 
 export class ChartEngine {
@@ -97,34 +153,54 @@ export class ChartEngine {
   private indicators: IndicatorInstance[] = [];
   private drawings: Drawing[] = [];
   private selectedId: string | null = null;
+  private hoverDrawingId: string | null = null;
+  /** Pane index whose price axis is under the pointer (hover affordance), or -1 for the time axis. */
+  private axisHover: number | null = null;
   private tool: string = "cursor";
   private draft: ChartPoint[] = [];
   private draftType: ChartType | string | null = null;
+  /** First point of a two-point tool placed with press-drag-release. */
+  private draftPress: { x: number; y: number } | null = null;
   private isBrushing = false;
   private dragging: DragState | null = null;
   private hover: { x: number; y: number; index: number } | null = null;
   private view = { offset: 0, barWidth: 7 };
   private scaleMode: ScaleMode = "linear";
+  private priceScales = new Map<string, PriceScaleState>();
   private panes: PaneRect[] = [];
+  private paneKinds: string[] = [];
   private width = 0;
   private height = 0;
   private dpr = 1;
   private raf = 0;
   private pointers = new Map<number, { x: number; y: number }>();
-  private pinchStart: { distance: number; barWidth: number; offset: number; midX: number } | null = null;
+  private pinchStart: { distance: number; barWidth: number; midX: number; anchorIndex: number } | null = null;
+  private longPress: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | null = null;
+  /** When a touch long-press last opened the menu (the browser's own contextmenu event that follows is ignored). */
+  private lastLongPressMenuAt = 0;
   private timeFormatter: Intl.DateTimeFormat;
   private dateFormatter: Intl.DateTimeFormat;
   private fullFormatter: Intl.DateTimeFormat;
   private autoFollow = true;
+  private dataVersion = 0;
+  private lastRealtime: boolean | null = null;
   private destroyed = false;
   private syncedTime: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private viewEmitTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingView: ChartViewState | null = null;
+  private historyRequestedFor: number | null = null;
   private readonly onPointerDown: (e: PointerEvent) => void;
   private readonly onPointerMove: (e: PointerEvent) => void;
   private readonly onPointerUp: (e: PointerEvent) => void;
+  private readonly onPointerLeave: (e: PointerEvent) => void;
   private readonly onWheel: (e: WheelEvent) => void;
-  private readonly onDblClick: () => void;
+  private readonly onDblClick: (e: MouseEvent) => void;
   private readonly onKey: (e: KeyboardEvent) => void;
+  private readonly onContext: (e: MouseEvent) => void;
+  private readonly onTouchEnd: (e: TouchEvent) => void;
+  /** True between a long-press opening the menu and the finger lifting. */
+  private longPressOpen = false;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -152,11 +228,15 @@ export class ChartEngine {
       drawingsLocked: false,
       risk: { accountBalance: 10_000, riskPercent: 1, accountCurrency: "USD" },
       precision: 2,
+      drawingMode: "return",
+      paneWeights: {},
       ...options,
     };
+    this.scaleMode = this.options.scaleMode;
     this.timeFormatter = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
     this.dateFormatter = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
     this.fullFormatter = new Intl.DateTimeFormat(undefined, {
+      weekday: "short",
       year: "numeric",
       month: "short",
       day: "numeric",
@@ -168,17 +248,28 @@ export class ChartEngine {
     this.onPointerDown = (e) => this.handlePointerDown(e);
     this.onPointerMove = (e) => this.handlePointerMove(e);
     this.onPointerUp = (e) => this.handlePointerUp(e);
+    this.onPointerLeave = (e) => this.handlePointerLeave(e);
     this.onWheel = (e) => this.handleWheel(e);
-    this.onDblClick = () => this.handleDoubleClick();
+    this.onDblClick = (e) => this.handleDoubleClick(e);
     this.onKey = (e) => this.handleKey(e);
+    this.onContext = (e) => this.handleContextMenu(e);
+    // The menu opens under the finger: the release must not become a click on the first menu item.
+    this.onTouchEnd = (e) => {
+      if (!this.longPressOpen) return;
+      this.longPressOpen = false;
+      if (e.cancelable) e.preventDefault();
+    };
 
     canvas.addEventListener("pointerdown", this.onPointerDown);
     canvas.addEventListener("pointermove", this.onPointerMove);
     canvas.addEventListener("pointerup", this.onPointerUp);
     canvas.addEventListener("pointercancel", this.onPointerUp);
+    canvas.addEventListener("pointerleave", this.onPointerLeave);
     canvas.addEventListener("wheel", this.onWheel, { passive: false });
     canvas.addEventListener("dblclick", this.onDblClick);
     canvas.addEventListener("keydown", this.onKey);
+    canvas.addEventListener("contextmenu", this.onContext);
+    canvas.addEventListener("touchend", this.onTouchEnd, { passive: false });
     canvas.tabIndex = 0;
 
     if (typeof ResizeObserver !== "undefined") {
@@ -192,8 +283,10 @@ export class ChartEngine {
   setOptions(next: Partial<ChartOptions> & { themeMode?: "dark" | "light" }): void {
     if (next.themeMode) this.theme = themeFor(next.themeMode);
     const changedType = next.chartType !== undefined && next.chartType !== this.options.chartType;
+    const changedScale = next.scaleMode !== undefined && next.scaleMode !== this.options.scaleMode;
     this.options = { ...this.options, ...next, theme: this.theme };
     this.scaleMode = this.options.scaleMode;
+    if (changedScale) this.priceScales.delete("main");
     if (changedType) this.applyType(this.options.chartType);
     this.requestRender();
   }
@@ -207,31 +300,68 @@ export class ChartEngine {
   setScaleMode(mode: ScaleMode): void {
     this.scaleMode = mode;
     this.options = { ...this.options, scaleMode: mode };
+    this.priceScales.delete("main");
     this.requestRender();
   }
 
+  /**
+   * View to apply the next time data for a new instrument/timeframe arrives (restored zoom, scroll and price scale).
+   * Pass null to fall back to the default view.
+   */
+  setPendingView(view: ChartViewState | null): void {
+    this.pendingView = view;
+  }
+
   setData(candles: Candle[], meta?: Partial<ChartMeta>): void {
+    this.dataVersion++;
     const previousId = this.meta.instrumentId;
     const previousTimeframe = this.meta.timeframe;
+    const prevBars = this.bars;
+    const prevLen = prevBars.length;
+    const prevOffset = this.view.offset;
+    // Anchor the current right edge on a bar time so prepended history or trimmed bars never shift the view.
+    let anchor: { time: number; frac: number } | null = null;
+    if (prevLen) {
+      const idx = Math.max(0, Math.min(prevLen - 1, Math.floor(prevOffset)));
+      anchor = { time: prevBars[idx].t, frac: prevOffset - idx };
+    }
     this.rawBars = candles;
     if (meta) this.meta = { ...this.meta, ...meta };
-    this.applyType(this.options.chartType);
-    const reset =
-      meta?.instrumentId !== undefined && meta.instrumentId !== previousId
-        ? true
-        : meta?.timeframe !== undefined && meta.timeframe !== previousTimeframe
-          ? true
-          : this.bars.length === 0;
-    if (reset) {
-      this.resetView();
+    const { candles: converted, synthetic } = applyChartType(this.rawBars, this.options.chartType);
+    this.bars = converted;
+    this.synthetic = synthetic;
+    const keyChanged =
+      (meta?.instrumentId !== undefined && meta.instrumentId !== previousId) ||
+      (meta?.timeframe !== undefined && meta.timeframe !== previousTimeframe);
+    if (keyChanged || prevLen === 0) {
+      this.priceScales.clear();
+      this.historyRequestedFor = null;
+      // The saved view of this chart is applied to its first real bars (an empty placeholder keeps it waiting).
+      const pending = this.bars.length ? this.pendingView : null;
+      if (this.bars.length) this.pendingView = null;
+      if (pending) this.applyViewState(pending, false);
+      else this.resetView(false);
     } else if (this.autoFollow) {
-      this.view.offset = this.bars.length - 1 + this.rightPadding();
+      // Keep the same right margin while new bars arrive.
+      const margin = prevOffset - (prevLen - 1);
+      this.view.offset = this.bars.length - 1 + margin;
+    } else if (anchor) {
+      const k = this.exactIndexForTime(anchor.time);
+      if (k >= 0) this.view.offset = k + anchor.frac;
     }
+    if (this.historyRequestedFor !== null && this.bars.length && this.bars[0].t < this.historyRequestedFor) {
+      this.historyRequestedFor = null;
+    }
+    this.clampOffset();
     this.requestRender();
   }
 
   setIndicators(indicators: IndicatorInstance[]): void {
     this.indicators = indicators;
+    // Forget manual scales of panes that no longer exist.
+    for (const id of [...this.priceScales.keys()]) {
+      if (id !== "main" && id !== "__volume" && !indicators.some((i) => i.id === id)) this.priceScales.delete(id);
+    }
     this.requestRender();
   }
 
@@ -243,18 +373,30 @@ export class ChartEngine {
   }
 
   setDrawings(drawings: Drawing[]): void {
+    // While the user drags an object the engine owns the live copy; external echoes are ignored until release.
+    if (this.dragging && (this.dragging.mode === "object" || this.dragging.mode === "point")) return;
     this.drawings = drawings;
-    if (this.selectedId && !drawings.some((d) => d.id === this.selectedId)) this.selectedId = null;
+    if (this.selectedId && !drawings.some((d) => d.id === this.selectedId)) {
+      this.selectedId = null;
+      this.callbacks.onSelectionChange?.(null);
+    }
     this.requestRender();
   }
 
   setTool(tool: string): void {
+    if (tool === this.tool && !this.draft.length) return;
     this.tool = tool;
     this.draft = [];
     this.draftType = null;
+    this.draftPress = null;
     this.isBrushing = false;
-    this.callbacks.onDraftChange?.(false);
+    this.callbacks.onDraftChange?.(tool === "cursor" || tool === "crosshair" ? null : { tool, placed: 0, needed: pointsNeeded(tool) });
+    this.updateCursor();
     this.requestRender();
+  }
+
+  getTool(): string {
+    return this.tool;
   }
 
   select(id: string | null): void {
@@ -265,9 +407,13 @@ export class ChartEngine {
 
   updateSelected(patch: Partial<Drawing>): void {
     if (!this.selectedId) return;
-    const next = this.drawings.map((d) => (d.id === this.selectedId ? { ...d, ...patch } : d));
+    this.updateDrawing(this.selectedId, patch);
+  }
+
+  updateDrawing(id: string, patch: Partial<Drawing>): void {
+    const next = this.drawings.map((d) => (d.id === id ? { ...d, ...patch } : d));
     this.drawings = next;
-    this.callbacks.onDrawingsChange?.(next);
+    this.callbacks.onDrawingsChange?.(next, true);
     this.requestRender();
   }
 
@@ -277,7 +423,7 @@ export class ChartEngine {
     this.selectedId = null;
     this.drawings = next;
     this.callbacks.onSelectionChange?.(null);
-    this.callbacks.onDrawingsChange?.(next);
+    this.callbacks.onDrawingsChange?.(next, true);
     this.requestRender();
   }
 
@@ -285,40 +431,115 @@ export class ChartEngine {
     if (!this.selectedId) return;
     const original = this.drawings.find((d) => d.id === this.selectedId);
     if (!original) return;
+    // Offset the copy by a few bars / pixels so it is visibly a new object.
+    const shiftBars = 3;
+    const dy = 14;
     const copy: Drawing = {
       ...original,
-      id: `d_${Math.random().toString(36).slice(2, 9)}`,
-      points: original.points.map((p) => ({ ...p })),
+      id: newDrawingId(),
+      locked: false,
+      points: original.points.map((p) => ({
+        time: this.timeAtIndex(this.indexForTime(p.time) + shiftBars),
+        price: this.priceForY(this.yForPrice(p.price) + dy),
+      })),
       createdAt: Date.now(),
     };
     const next = [...this.drawings, copy];
     this.drawings = next;
     this.selectedId = copy.id;
-    this.callbacks.onDrawingsChange?.(next);
+    this.callbacks.onDrawingsChange?.(next, true);
     this.callbacks.onSelectionChange?.(copy.id);
     this.requestRender();
+  }
+
+  /** Adds a finished drawing (used by the context menu: "Add horizontal line" etc.). */
+  addDrawing(type: Drawing["type"], points: ChartPoint[], text?: string): Drawing {
+    const drawing = this.buildDrawing(type, points, text);
+    const next = [...this.drawings, drawing];
+    this.drawings = next;
+    this.selectedId = drawing.id;
+    this.callbacks.onDrawingsChange?.(next, true);
+    this.callbacks.onSelectionChange?.(drawing.id);
+    this.requestRender();
+    return drawing;
   }
 
   cancelDraft(): void {
     this.draft = [];
     this.draftType = null;
+    this.draftPress = null;
     this.isBrushing = false;
-    this.callbacks.onDraftChange?.(false);
+    this.callbacks.onDraftChange?.(this.tool === "cursor" || this.tool === "crosshair" ? null : { tool: this.tool, placed: 0, needed: pointsNeeded(this.tool) });
     this.requestRender();
   }
 
-  resetView(): void {
+  hasDraft(): boolean {
+    return this.draft.length > 0;
+  }
+
+  /** Default zoom (≈120 bars), scrolled to the latest bar, every pane auto-scaled. */
+  resetView(notify = true): void {
     const visible = 120;
-    this.view.barWidth = Math.max(2, (this.width - AXIS_W) / visible);
+    this.view.barWidth = clamp((this.width - AXIS_W) / visible, MIN_BAR_W, MAX_BAR_W);
     this.view.offset = Math.max(0, this.bars.length - 1) + this.rightPadding();
     this.autoFollow = true;
+    this.priceScales.clear();
     this.requestRender();
+    if (notify) this.viewChanged();
   }
 
+  /**
+   * Go to real-time: the newest bar moves to the right edge (with the normal right margin) and live follow resumes.
+   * Bar spacing (zoom) is kept. A manual price scale is kept when the newest bar is inside it; otherwise the price
+   * pane returns to auto scale so the live candle is actually on screen.
+   */
   scrollToRealtime(): void {
     this.view.offset = this.bars.length - 1 + this.rightPadding();
     this.autoFollow = true;
+    const manual = this.priceScales.get("main");
+    const last = this.bars[this.bars.length - 1];
+    if (manual && last && (last.h < manual.min || last.l > manual.max)) this.priceScales.delete("main");
+    this.clampOffset();
     this.requestRender();
+    this.viewChanged();
+  }
+
+  /** Every loaded bar in view. */
+  fitContent(): void {
+    if (!this.bars.length) return;
+    const plotW = this.width - AXIS_W;
+    const pad = 4;
+    this.view.barWidth = clamp(plotW / (this.bars.length + pad), MIN_BAR_W, MAX_BAR_W);
+    this.view.offset = this.bars.length - 1 + Math.max(1, Math.round(pad / 2));
+    this.autoFollow = true;
+    this.priceScales.delete("main");
+    this.clampOffset();
+    this.requestRender();
+    this.viewChanged();
+  }
+
+  /** Horizontal zoom by a factor (>1 zooms in). Anchored on the right edge while following real-time, else the centre. */
+  zoomBy(factor: number): void {
+    const plotW = this.width - AXIS_W;
+    const anchorX = this.autoFollow ? plotW - this.view.barWidth / 2 : plotW / 2;
+    this.zoomAt(anchorX, factor);
+    this.viewChanged();
+  }
+
+  /** Auto-scale one pane (or all panes when omitted). */
+  autoScale(paneId?: string): void {
+    if (paneId) this.priceScales.delete(paneId);
+    else this.priceScales.clear();
+    this.requestRender();
+    this.viewChanged();
+  }
+
+  isAutoScale(paneId = "main"): boolean {
+    return !this.priceScales.has(paneId);
+  }
+
+  isAtRealtime(): boolean {
+    return this.autoFollow;
   }
 
   getVisibleRange(): { from: number; to: number } {
@@ -326,6 +547,117 @@ export class ChartEngine {
     const first = Math.max(0, Math.floor(this.indexForX(0)));
     const last = Math.min(this.bars.length - 1, Math.ceil(this.indexForX(plotW)));
     return { from: first, to: Math.max(first, last) };
+  }
+
+  getViewState(): ChartViewState {
+    const scales: Record<string, PriceScaleState> = {};
+    for (const [id, s] of this.priceScales) scales[id] = { ...s };
+    return {
+      barWidth: this.view.barWidth,
+      rightOffset: this.view.offset - (this.bars.length - 1),
+      rightEdgeTime: this.bars.length ? this.timeAtIndex(this.view.offset) : null,
+      autoFollow: this.autoFollow,
+      priceScales: scales,
+    };
+  }
+
+  applyViewState(v: ChartViewState, notify = true): void {
+    if (!v || !Number.isFinite(v.barWidth)) return;
+    this.view.barWidth = clamp(v.barWidth, MIN_BAR_W, MAX_BAR_W);
+    if (v.autoFollow || v.rightEdgeTime === null) {
+      this.view.offset = this.bars.length - 1 + (Number.isFinite(v.rightOffset) ? v.rightOffset : this.rightPadding());
+      this.autoFollow = true;
+    } else {
+      this.view.offset = this.indexForTime(v.rightEdgeTime);
+      this.autoFollow = false;
+    }
+    this.priceScales.clear();
+    for (const [id, s] of Object.entries(v.priceScales ?? {})) {
+      if (s && !s.auto && Number.isFinite(s.min) && Number.isFinite(s.max) && s.max > s.min) this.priceScales.set(id, { ...s });
+    }
+    this.clampOffset();
+    this.autoFollow = v.autoFollow || this.lastBarVisible();
+    this.requestRender();
+    if (notify) this.viewChanged();
+  }
+
+  /** Diagnostics for automated tests and the status page: current scales, ranges and geometry. */
+  debugState() {
+    this.layoutPanes();
+    const { from, to } = this.getVisibleRange();
+    return {
+      tool: this.tool,
+      draftPoints: this.draft.length,
+      selectedId: this.selectedId,
+      barWidth: this.view.barWidth,
+      offset: this.view.offset,
+      bars: this.bars.length,
+      firstTime: this.bars[0]?.t ?? null,
+      lastTime: this.bars[this.bars.length - 1]?.t ?? null,
+      visible: { from, to, fromTime: this.bars[from]?.t ?? null, toTime: this.bars[to]?.t ?? null },
+      autoFollow: this.autoFollow,
+      /** Incremented on every setData (initial load, refresh, live tick batch). */
+      dataVersion: this.dataVersion,
+      lastClose: this.bars[this.bars.length - 1]?.c ?? null,
+      indicators: this.indicators.map((i) => ({
+        id: i.id,
+        indicatorId: i.indicatorId,
+        label: i.label,
+        placement: i.placement,
+        visible: i.visible,
+        plots: i.plots.map((p) => {
+          let last: number | null = null;
+          let count = 0;
+          for (let k = p.values.length - 1; k >= 0; k--) {
+            const v = p.values[k];
+            if (v === null || v === undefined || !Number.isFinite(v)) continue;
+            if (last === null) last = v;
+            count++;
+          }
+          return { key: p.key, label: p.label, color: p.color, lineWidth: p.lineWidth ?? null, lineStyle: p.lineStyle ?? null, legend: p.legend !== false, axisLabel: Boolean(p.axisLabel), last, count, length: p.values.length };
+        }),
+      })),
+      plot: { width: this.width - AXIS_W, height: this.height - TIME_H, axisWidth: AXIS_W, timeHeight: TIME_H },
+      panes: this.panes.map((p, i) => ({ id: p.id, kind: this.paneKinds[i], top: p.top, height: p.height, min: p.min, max: p.max, auto: !this.priceScales.has(p.id) })),
+      drawings: this.drawings.map((d) => ({ id: d.id, type: d.type, points: d.points.map((p) => ({ ...p })), locked: Boolean(d.locked), hidden: Boolean(d.hidden) })),
+    };
+  }
+
+  /** Canvas-relative pixel of a (time, price) point in the main pane. */
+  project(time: number, price: number): { x: number; y: number } {
+    this.layoutPanes();
+    return { x: this.xForIndex(this.indexForTime(time)), y: this.yForPrice(price) };
+  }
+
+  /** Finds a canvas pixel that selects the drawing's body (not a handle); used by tests to grab objects. */
+  findBodyPoint(id: string): { x: number; y: number } | null {
+    this.layoutPanes();
+    const d = this.drawings.find((x) => x.id === id);
+    if (!d) return null;
+    const plotW = this.width - AXIS_W;
+    const main = this.mainPane();
+    const step = 6;
+    for (let y = main.top + 8; y < main.top + main.height - 8; y += step) {
+      for (let x = 10; x < plotW - 10; x += step) {
+        const hit = this.hitTest(x, y);
+        if (hit && hit.drawing.id === id && hit.pointIndex === null) return { x, y };
+      }
+    }
+    return null;
+  }
+
+  /** Finds a canvas pixel in the main pane where nothing is hit (a drag there pans); used by tests. */
+  findEmptyPoint(): { x: number; y: number } | null {
+    this.layoutPanes();
+    const plotW = this.width - AXIS_W;
+    const main = this.mainPane();
+    const step = 8;
+    for (let y = main.top + LEGEND_H + 6; y < main.top + main.height - 8; y += step) {
+      for (let x = Math.round(plotW * 0.25); x < plotW - 20; x += step) {
+        if (!this.hitTest(x, y) && !this.hitTest(x + 90, y) && !this.hitTest(x - 6, y)) return { x, y };
+      }
+    }
+    return null;
   }
 
   exportImage(): string {
@@ -338,30 +670,52 @@ export class ChartEngine {
     const rect = parent?.getBoundingClientRect();
     const w = Math.max(200, Math.floor(rect?.width ?? this.canvas.clientWidth ?? 600));
     const h = Math.max(160, Math.floor(rect?.height ?? this.canvas.clientHeight ?? 400));
-    this.dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    if (w === this.width && h === this.height && dpr === this.dpr) return;
+    const prevPlotW = this.width - AXIS_W;
+    this.dpr = dpr;
     this.width = w;
     this.height = h;
     this.canvas.width = Math.floor(w * this.dpr);
     this.canvas.height = Math.floor(h * this.dpr);
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
-    if (this.bars.length) {
-      this.view.offset = Math.min(this.view.offset, this.bars.length - 1 + this.rightPadding());
-    }
-    this.requestRender();
+    // The right edge stays put; a resize never changes the zoom level.
+    void prevPlotW;
+    this.clampOffset();
+    this.render();
   }
 
   destroy(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.raf);
+    if (this.viewEmitTimer) {
+      clearTimeout(this.viewEmitTimer);
+      this.viewEmitTimer = null;
+      if (this.bars.length) this.callbacks.onViewStateChange?.(this.getViewState());
+    }
+    this.cancelLongPress();
     this.resizeObserver?.disconnect();
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);
     this.canvas.removeEventListener("pointermove", this.onPointerMove);
     this.canvas.removeEventListener("pointerup", this.onPointerUp);
     this.canvas.removeEventListener("pointercancel", this.onPointerUp);
+    this.canvas.removeEventListener("pointerleave", this.onPointerLeave);
     this.canvas.removeEventListener("wheel", this.onWheel);
     this.canvas.removeEventListener("dblclick", this.onDblClick);
     this.canvas.removeEventListener("keydown", this.onKey);
+    this.canvas.removeEventListener("contextmenu", this.onContext);
+    this.canvas.removeEventListener("touchend", this.onTouchEnd);
+  }
+
+  /** Flushes a pending (debounced) view-state notification immediately, e.g. before a reload. */
+  flushViewState(): void {
+    // Only a change that has not been reported yet is flushed: an idle or still-empty chart never overwrites the
+    // view that was saved for it.
+    if (!this.viewEmitTimer) return;
+    clearTimeout(this.viewEmitTimer);
+    this.viewEmitTimer = null;
+    if (this.bars.length) this.callbacks.onViewStateChange?.(this.getViewState());
   }
 
   // ── Internals ─────────────────────────────────────────────────────────────
@@ -371,15 +725,67 @@ export class ChartEngine {
 
   private applyType(type: ChartType): void {
     const { candles, synthetic } = applyChartType(this.rawBars, type);
+    const followed = this.autoFollow;
+    const margin = this.view.offset - (this.bars.length - 1);
     this.bars = candles;
     this.synthetic = synthetic;
-    if (this.view.offset === 0 && candles.length) this.resetView();
+    if (!candles.length) return;
+    if (this.view.offset === 0) this.resetView(false);
+    else if (followed) this.view.offset = candles.length - 1 + margin;
+    this.clampOffset();
   }
 
   private requestRender(): void {
-    if (this.destroyed) return;
-    cancelAnimationFrame(this.raf);
-    this.raf = requestAnimationFrame(() => this.render());
+    if (this.destroyed || this.raf) return;
+    this.raf = requestAnimationFrame(() => {
+      this.raf = 0;
+      this.render();
+    });
+  }
+
+  /** Called after every user-driven view change: real-time flag, history paging and a debounced persist. */
+  private viewChanged(): void {
+    this.callbacks.onViewChange?.(this.visibleBars());
+    this.emitRealtime();
+    this.maybeRequestHistory();
+    if (this.viewEmitTimer) clearTimeout(this.viewEmitTimer);
+    this.viewEmitTimer = setTimeout(() => {
+      this.viewEmitTimer = null;
+      if (!this.destroyed) this.callbacks.onViewStateChange?.(this.getViewState());
+    }, 450);
+  }
+
+  private emitRealtime(): void {
+    if (this.lastRealtime === this.autoFollow) return;
+    this.lastRealtime = this.autoFollow;
+    this.callbacks.onRealtimeChange?.(this.autoFollow);
+  }
+
+  private maybeRequestHistory(): void {
+    if (!this.bars.length || !this.callbacks.onNeedHistory) return;
+    const firstVisible = this.indexForX(0);
+    if (firstVisible > 15) return;
+    const oldest = this.bars[0].t;
+    if (this.historyRequestedFor === oldest) return;
+    this.historyRequestedFor = oldest;
+    this.callbacks.onNeedHistory(oldest);
+  }
+
+  private lastBarVisible(): boolean {
+    if (!this.bars.length) return true;
+    const plotW = this.width - AXIS_W;
+    const x = this.xForIndex(this.bars.length - 1);
+    return x <= plotW - this.view.barWidth * 0.25 + 0.5 && x >= 0;
+  }
+
+  /** Keeps a handful of bars on screen at both ends so the chart can never be scrolled into emptiness. */
+  private clampOffset(): void {
+    if (!this.bars.length) return;
+    const visible = this.visibleBars();
+    const keep = Math.min(5, Math.max(1, this.bars.length - 1));
+    const min = keep - 1;
+    const max = this.bars.length - 1 + Math.max(this.rightPadding(), visible - keep);
+    this.view.offset = clamp(this.view.offset, min, max);
   }
 
   private formatPrice(price: number): string {
@@ -431,44 +837,73 @@ export class ChartEngine {
     return lo + (time - this.bars[lo].t) / span;
   }
 
-  private timeForIndex(index: number): number {
-    if (!this.bars.length) return Date.now();
-    const i = Math.max(0, Math.min(this.bars.length - 1, Math.round(index)));
-    return this.bars[i].t;
+  /** Index of the bar with exactly this time, or -1. */
+  private exactIndexForTime(time: number): number {
+    let lo = 0;
+    let hi = this.bars.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const t = this.bars[mid].t;
+      if (t === time) return mid;
+      if (t < time) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return -1;
   }
 
-  private priceRange(paneId: string): { min: number; max: number } {
+  /** Time of a bar index, rounded to the nearest bar. Extrapolates past both ends so objects can sit in the future. */
+  private timeForIndex(index: number): number {
+    return this.timeAtIndex(Math.round(index));
+  }
+
+  /** Time for a (fractional) index: interpolated inside the data, extrapolated with the bar step outside it. */
+  private timeAtIndex(index: number): number {
+    if (!this.bars.length) return Date.now();
+    const lastIdx = this.bars.length - 1;
+    if (index >= lastIdx) return this.bars[lastIdx].t + (index - lastIdx) * this.stepMs();
+    if (index <= 0) return this.bars[0].t + index * this.stepMs();
+    const lo = Math.floor(index);
+    const frac = index - lo;
+    const a = this.bars[lo].t;
+    const b = this.bars[Math.min(lastIdx, lo + 1)].t;
+    return frac === 0 ? a : a + (b - a) * frac;
+  }
+
+  private autoRange(paneId: string): { min: number; max: number } {
     const { from, to } = this.getVisibleRange();
-    const slice = this.bars.slice(from, to + 1);
-    if (!slice.length) return { min: 0, max: 1 };
+    if (to < from || !this.bars.length) return { min: 0, max: 1 };
     if (paneId === "main") {
       let min = Infinity;
       let max = -Infinity;
-      for (const c of slice) {
-        min = Math.min(min, c.l);
-        max = Math.max(max, c.h);
+      for (let i = from; i <= to; i++) {
+        const c = this.bars[i];
+        if (!c) continue;
+        if (c.l < min) min = c.l;
+        if (c.h > max) max = c.h;
       }
       for (const ind of this.indicators) {
-        if (!ind.visible) continue;
-        if (ind.placement !== "overlay") continue;
+        if (!ind.visible || ind.placement !== "overlay") continue;
         for (const plot of ind.plots) {
           for (let i = from; i <= to; i++) {
             const v = plot.values[i];
             if (v === null || v === undefined || !Number.isFinite(v)) continue;
-            min = Math.min(min, v);
-            max = Math.max(max, v);
+            if (v < min) min = v;
+            if (v > max) max = v;
           }
         }
-      }
-      for (const ind of this.indicators) {
-        if (!ind.visible || ind.placement !== "overlay") continue;
         for (const lvl of ind.priceLevels ?? []) {
           min = Math.min(min, lvl.price);
           max = Math.max(max, lvl.price);
         }
       }
-      const pad = (max - min) * 0.08 || Math.max(0.0001, max * 0.01);
+      if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: 0, max: 1 };
+      const pad = (max - min) * 0.08 || Math.max(0.0001, Math.abs(max) * 0.01);
       return { min: min - pad, max: max + pad };
+    }
+    if (paneId === "__volume") {
+      let max = 0;
+      for (let i = from; i <= to; i++) max = Math.max(max, this.bars[i]?.v ?? 0);
+      return { min: 0, max: (max || 1) * 1.08 };
     }
     const ind = this.indicators.find((i) => i.id === paneId);
     if (!ind) return { min: 0, max: 1 };
@@ -478,8 +913,8 @@ export class ChartEngine {
       for (let i = from; i <= to; i++) {
         const v = plot.values[i];
         if (v === null || v === undefined || !Number.isFinite(v)) continue;
-        min = Math.min(min, v);
-        max = Math.max(max, v);
+        if (v < min) min = v;
+        if (v > max) max = v;
       }
     }
     for (const lvl of ind.levels ?? []) {
@@ -495,37 +930,74 @@ export class ChartEngine {
     return { min: min - pad, max: max + pad };
   }
 
+  private paneKindFor(id: string): string {
+    if (id === "main" || id === "__volume") return id;
+    return this.indicators.find((i) => i.id === id)?.indicatorId ?? id;
+  }
+
+  /** Pane heights from the stored relative weights, with minimum heights for every pane. */
+  private paneHeights(ids: string[], totalH: number): number[] {
+    const n = ids.length - 1;
+    if (n <= 0) return [totalH];
+    const weights = this.options.paneWeights ?? {};
+    const defaultSub = n === 1 ? 0.2 : n === 2 ? 0.17 : 0.14;
+    const subs = ids.slice(1).map((id) => {
+      const w = weights[this.paneKindFor(id)];
+      return Number.isFinite(w) && w > 0 ? w : defaultSub;
+    });
+    const subSum = subs.reduce((a, b) => a + b, 0);
+    const mainW = Number.isFinite(weights.main) && weights.main > 0 ? weights.main : Math.max(0.35, 1 - subSum);
+    const sum = mainW + subSum;
+    const heights = [mainW, ...subs].map((w) => (w / sum) * totalH);
+    // Enforce minimums: sub panes first, then guarantee the price pane keeps room for candles.
+    for (let i = 1; i < heights.length; i++) heights[i] = Math.max(MIN_SUB_H, heights[i]);
+    const minMain = Math.min(MIN_MAIN_H, totalH * 0.5);
+    let used = heights.slice(1).reduce((a, b) => a + b, 0);
+    if (totalH - used < minMain) {
+      const room = Math.max(n * 24, totalH - minMain);
+      const scale = room / used;
+      for (let i = 1; i < heights.length; i++) heights[i] *= scale;
+      used = room;
+    }
+    heights[0] = totalH - used;
+    return heights.map((h) => Math.round(h));
+  }
+
   private layoutPanes(): void {
     const paneIndicators = this.indicators.filter((i) => i.visible && i.placement === "pane");
     const includeVolume = this.options.showVolume && !paneIndicators.some((i) => i.indicatorId === "volume");
-    const extra = paneIndicators.length + (includeVolume ? 1 : 0);
+    const ids = ["main", ...(includeVolume ? ["__volume"] : []), ...paneIndicators.map((i) => i.id)];
     const totalH = this.height - TIME_H;
-    const mainH = extra === 0 ? totalH : Math.max(MIN_PANE_H * 2, totalH * (extra >= 3 ? 0.52 : 0.64));
-    const others = extra === 0 ? [] : new Array(extra).fill((totalH - mainH) / extra);
-    this.panes = [{ id: "main", top: LEGEND_H, height: mainH - LEGEND_H, min: 0, max: 1 }];
-    let top = mainH;
-    if (includeVolume) {
-      const h = others.shift() ?? 60;
-      this.panes.push({ id: "__volume", top, height: Math.max(38, h), min: 0, max: 1 });
-      top += Math.max(38, h);
-    }
-    for (const ind of paneIndicators) {
-      const h = others.shift() ?? 70;
-      this.panes.push({ id: ind.id, top, height: Math.max(38, h), min: 0, max: 1 });
-      top += Math.max(38, h);
-    }
+    const heights = this.paneHeights(ids, totalH);
+    this.panes = [];
+    this.paneKinds = [];
+    let top = 0;
+    ids.forEach((id, i) => {
+      const h = heights[i];
+      // The main pane reserves the legend strip at the top.
+      const paneTop = i === 0 ? LEGEND_H : top;
+      const paneH = i === 0 ? h - LEGEND_H : h;
+      this.panes.push({ id, top: paneTop, height: Math.max(10, paneH), min: 0, max: 1 });
+      this.paneKinds.push(this.paneKindFor(id));
+      top += h;
+    });
     for (const pane of this.panes) {
-      const range = pane.id === "__volume" ? this.volumeRange() : this.priceRange(pane.id);
+      const manual = this.priceScales.get(pane.id);
+      const range = manual ? { min: manual.min, max: manual.max } : this.autoRange(pane.id);
       pane.min = range.min;
       pane.max = range.max;
     }
   }
 
-  private volumeRange(): { min: number; max: number } {
-    const { from, to } = this.getVisibleRange();
-    let max = 0;
-    for (let i = from; i <= to; i++) max = Math.max(max, this.bars[i]?.v ?? 0);
-    return { min: 0, max: max || 1 };
+  /** Outer bounds (incl. legend strip) of pane i, used for separators. */
+  private paneOuter(i: number): { top: number; bottom: number } {
+    const p = this.panes[i];
+    const top = i === 0 ? 0 : p.top;
+    return { top, bottom: p.top + p.height };
+  }
+
+  private usesLog(pane: PaneRect): boolean {
+    return pane.id === "main" && this.scaleMode === "log";
   }
 
   private valueToY(value: number, pane: PaneRect): number {
@@ -570,6 +1042,7 @@ export class ChartEngine {
   }
 
   private mainPane(): PaneRect {
+    if (!this.panes.length) this.layoutPanes();
     return this.panes[0];
   }
 
@@ -581,11 +1054,34 @@ export class ChartEngine {
     return this.yToValue(y, this.mainPane());
   }
 
-  private pointFromEvent(e: PointerEvent): { x: number; y: number; price: number; time: number } {
+  private localPoint(e: { clientX: number; clientY: number }): { x: number; y: number } {
     const rect = this.canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const pane = this.panes.find((p) => y >= p.top && y <= p.top + p.height) ?? this.mainPane();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  private paneIndexAt(y: number): number {
+    for (let i = 0; i < this.panes.length; i++) {
+      const o = this.paneOuter(i);
+      if (y >= o.top && y < o.bottom) return i;
+    }
+    return y < 0 ? 0 : this.panes.length - 1;
+  }
+
+  private regionAt(x: number, y: number): Region {
+    const plotW = this.width - AXIS_W;
+    if (x < 0 || y < 0 || x > this.width || y > this.height) return { kind: "none" };
+    const timeTop = this.height - TIME_H;
+    if (y >= timeTop) return x < plotW ? { kind: "timeAxis" } : { kind: "corner" };
+    for (let i = 1; i < this.panes.length; i++) {
+      if (Math.abs(y - this.panes[i].top) <= SEPARATOR_GRAB) return { kind: "separator", index: i };
+    }
+    const paneIndex = this.paneIndexAt(y);
+    return x >= plotW ? { kind: "priceAxis", paneIndex } : { kind: "plot", paneIndex };
+  }
+
+  private pointFromEvent(e: { clientX: number; clientY: number }): { x: number; y: number; price: number; time: number } {
+    const { x, y } = this.localPoint(e);
+    const pane = this.panes[this.paneIndexAt(y)] ?? this.mainPane();
     const index = this.indexForX(x);
     return { x, y, price: this.yToValue(y, pane), time: this.timeForIndex(index) };
   }
@@ -614,6 +1110,113 @@ export class ChartEngine {
 
   private isDragTool(t: string | null): boolean {
     return t === "brush" || t === "highlighter";
+  }
+
+  private textColor(c: string): string {
+    return THEME_TEXT_DEFAULTS.has(c.toLowerCase()) ? this.theme.text : c;
+  }
+
+  /** Price-axis zoom of one pane around a value anchor; factor < 1 zooms in. */
+  private scalePane(pane: PaneRect, factor: number, anchorValue: number, base?: { min: number; max: number }): void {
+    const src = base ?? { min: pane.min, max: pane.max };
+    const log = this.usesLog(pane) && src.min > 0 && anchorValue > 0;
+    let min: number;
+    let max: number;
+    if (log) {
+      const a = Math.log(anchorValue);
+      const lmin = Math.log(src.min);
+      const lmax = Math.log(src.max);
+      min = Math.exp(a - (a - lmin) * factor);
+      max = Math.exp(a + (lmax - a) * factor);
+    } else {
+      min = anchorValue - (anchorValue - src.min) * factor;
+      max = anchorValue + (src.max - anchorValue) * factor;
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max) || max - min <= Math.abs(max) * 1e-9) return;
+    // Hard limits so a runaway gesture cannot collapse or explode the scale.
+    const auto = this.autoRange(pane.id);
+    const autoSpan = Math.max(1e-12, auto.max - auto.min);
+    if (max - min < autoSpan / 400 || max - min > autoSpan * 200) return;
+    this.priceScales.set(pane.id, { auto: false, min, max });
+  }
+
+  /** Horizontal zoom keeping the bar under `anchorX` fixed; factor > 1 makes bars wider. */
+  private zoomAt(anchorX: number, factor: number): void {
+    const plotW = this.width - AXIS_W;
+    const anchorIndex = this.indexForX(anchorX);
+    const next = clamp(this.view.barWidth * factor, MIN_BAR_W, MAX_BAR_W);
+    this.view.barWidth = next;
+    this.view.offset = anchorIndex + (plotW - anchorX - next / 2) / next;
+    this.clampOffset();
+    this.autoFollow = this.lastBarVisible();
+    this.requestRender();
+  }
+
+  private updateCursor(region?: Region, overDrawing?: "body" | "handle" | null): void {
+    let cursor = "crosshair";
+    if (this.dragging) {
+      cursor =
+        this.dragging.mode === "pan"
+          ? "grabbing"
+          : this.dragging.mode === "priceAxis"
+            ? "ns-resize"
+            : this.dragging.mode === "timeAxis"
+              ? "ew-resize"
+              : this.dragging.mode === "separator"
+                ? "row-resize"
+                : "move";
+    } else if (region) {
+      if (region.kind === "priceAxis") cursor = "ns-resize";
+      else if (region.kind === "timeAxis") cursor = "ew-resize";
+      else if (region.kind === "separator") cursor = "row-resize";
+      else if (region.kind === "corner") cursor = "pointer";
+      else if (this.tool === "cursor" && overDrawing === "handle") cursor = "pointer";
+      else if (this.tool === "cursor" && overDrawing === "body") cursor = "move";
+    }
+    if (this.canvas.style.cursor !== cursor) this.canvas.style.cursor = cursor;
+  }
+
+  private buildDrawing(type: Drawing["type"], points: ChartPoint[], text?: string): Drawing {
+    const color: Partial<Record<string, string>> = {
+      longPosition: this.theme.up,
+      shortPosition: this.theme.down,
+      highlighter: "#facc15",
+      gannFan: "#a78bfa",
+      gannBox: "#a78bfa",
+      gannSquare: "#a78bfa",
+      elliottImpulse: "#f59e0b",
+      elliottCorrection: "#f59e0b",
+      abcd: "#22c55e",
+      headShoulders: "#ef4444",
+      regression: "#38bdf8",
+      barsPattern: "#94a3b8",
+    };
+    const style: Drawing["style"] = {
+      color: color[type] ?? this.theme.drawing,
+      lineWidth: type === "highlighter" ? 14 : 1.5,
+      lineStyle: "solid",
+      fillOpacity: type === "highlighter" ? 0.35 : 0.12,
+      textColor: this.theme.text,
+      fontSize: 12,
+    };
+    const fibDefaults: Partial<Record<string, number[]>> = {
+      fibRetracement: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1],
+      fibExtensionLevels: FIB_EXTENSION_RATIOS,
+      fibExtension: [0, 0.618, 1, 1.272, 1.618, 2, 2.618],
+      fibFan: [0.236, 0.382, 0.5, 0.618, 0.786, 1],
+      fibArcs: [0.382, 0.5, 0.618, 1],
+      fibChannel: [0, 0.382, 0.618, 1, 1.618],
+    };
+    const texts: Partial<Record<string, string>> = { text: "Text", note: "Note", callout: "Callout" };
+    return {
+      id: newDrawingId(),
+      type,
+      points: points.map((p) => ({ ...p })),
+      style,
+      createdAt: Date.now(),
+      text: text ?? texts[type],
+      fibRatios: fibDefaults[type],
+    };
   }
 
   // ── Rendering ─────────────────────────────────────────────────────────────
@@ -661,12 +1264,14 @@ export class ChartEngine {
       ctx.clip();
       for (const d of this.drawings) {
         if (d.hidden) continue;
-        this.renderDrawing(d, d.id === this.selectedId);
+        this.renderDrawing(d, d.id === this.selectedId, d.id === this.hoverDrawingId && d.id !== this.selectedId);
       }
       if (this.draft.length) this.renderDraft();
       ctx.restore();
     }
 
+    this.drawSeparators(plotW);
+    this.drawCorner(plotW);
     this.drawLegend(plotW);
     if (this.syncedTime !== null && !this.hover && this.bars.length) {
       const sx = this.xForIndex(this.indexForTime(this.syncedTime));
@@ -753,9 +1358,26 @@ export class ChartEngine {
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    for (const pane of this.panes) {
+    for (let pi = 0; pi < this.panes.length; pi++) {
+      const pane = this.panes[pi];
       const step = niceStep(pane.max - pane.min, Math.max(2, Math.floor(pane.height / 55)));
       const start = Math.ceil(pane.min / step) * step;
+      const scaling = this.dragging?.mode === "priceAxis" && this.dragging.paneId === pane.id;
+      if (this.axisHover === pi || scaling) {
+        ctx.save();
+        ctx.fillStyle = this.theme.selection;
+        ctx.globalAlpha = scaling ? 0.12 : 0.06;
+        ctx.fillRect(plotW, pane.top, AXIS_W, pane.height);
+        ctx.restore();
+      }
+      if (this.priceScales.has(pane.id)) {
+        // Manual scale marker (double-click the axis to auto-fit again).
+        ctx.save();
+        ctx.fillStyle = this.theme.selection;
+        ctx.globalAlpha = 0.7;
+        ctx.fillRect(this.width - 3, pane.top + 2, 2, Math.max(0, pane.height - 4));
+        ctx.restore();
+      }
       ctx.strokeStyle = this.theme.border;
       ctx.beginPath();
       ctx.moveTo(plotW, pane.top);
@@ -770,6 +1392,46 @@ export class ChartEngine {
           plotW + 6,
           y,
         );
+      }
+    }
+    // Overlay value tags (e.g. global EMAs with "labels on price scale").
+    const main = this.panes[0];
+    if (main) {
+      const lastIdx = this.bars.length - 1;
+      for (const ind of this.indicators) {
+        if (!ind.visible || ind.placement !== "overlay") continue;
+        for (const plot of ind.plots) {
+          if (!plot.axisLabel) continue;
+          const v = plot.values[lastIdx];
+          if (v === null || v === undefined || !Number.isFinite(v)) continue;
+          const y = this.yForPrice(v);
+          if (y < main.top + 9 || y > main.top + main.height - 9) continue;
+          ctx.fillStyle = plot.color;
+          ctx.fillRect(plotW + 1, y - 8, AXIS_W - 1, 16);
+          ctx.fillStyle = "#0b0f14";
+          ctx.fillText(this.formatAxisPrice(v), plotW + 6, y);
+        }
+      }
+    }
+    // Latest price: dashed line + coloured tag on the axis.
+    const last = this.bars[this.bars.length - 1];
+    if (last && main) {
+      const y = this.yForPrice(last.c);
+      if (y >= main.top && y <= main.top + main.height) {
+        const color = last.c >= last.o ? this.theme.up : this.theme.down;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.55;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(0, Math.round(y) + 0.5);
+        ctx.lineTo(plotW, Math.round(y) + 0.5);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = color;
+        ctx.fillRect(plotW + 1, y - 9, AXIS_W - 1, 18);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(this.formatAxisPrice(last.c), plotW + 6, y);
       }
     }
   }
@@ -789,11 +1451,27 @@ export class ChartEngine {
     const { from, to } = this.getVisibleRange();
     const step = Math.max(1, Math.round(110 / this.view.barWidth));
     const intraday = (this.bars[from]?.t ?? 0) % 86_400_000 !== 0 || this.meta.timeframe.includes("m") || this.meta.timeframe.includes("h") || this.meta.timeframe.includes("s");
-    for (let i = Math.ceil(from / step) * step; i <= to; i += step) {
+    if (this.axisHover === -1 || this.dragging?.mode === "timeAxis") {
+      ctx.save();
+      ctx.fillStyle = this.theme.selection;
+      ctx.globalAlpha = this.dragging?.mode === "timeAxis" ? 0.12 : 0.06;
+      ctx.fillRect(0, y + 1, this.width - AXIS_W, TIME_H - 1);
+      ctx.restore();
+    }
+    let prevDay = -1;
+    const first = Math.ceil(from / step) * step;
+    if (first - step >= 0 && this.bars[first - step]) prevDay = Math.floor(localDayKey(this.bars[first - step].t));
+    for (let i = first; i <= to; i += step) {
       const bar = this.bars[i];
       if (!bar) continue;
       const x = this.xForIndex(i);
-      ctx.fillText(intraday ? this.timeFormatter.format(bar.t) : this.dateFormatter.format(bar.t), x, y + 13);
+      const day = localDayKey(bar.t);
+      // Intraday charts show the date where a new day starts, otherwise the time.
+      const newDay = intraday && prevDay !== -1 && day !== prevDay;
+      prevDay = day;
+      ctx.font = newDay ? "600 10px ui-monospace, SFMono-Regular, Menlo, monospace" : "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillStyle = newDay ? this.theme.text : this.theme.textMuted;
+      ctx.fillText(intraday && !newDay ? this.timeFormatter.format(bar.t) : this.dateFormatter.format(bar.t), x, y + 13);
     }
   }
 
@@ -918,10 +1596,40 @@ export class ChartEngine {
       ctx.fillRect(Math.round(x - this.view.barWidth * 0.36), pane.top + pane.height - h, Math.max(1, this.view.barWidth * 0.72), h);
     }
     ctx.restore();
-    ctx.fillStyle = this.theme.textMuted;
+    const bar = this.bars[this.legendIndex()];
+    this.paneLegend(pane, [
+      { text: "Volume", color: this.theme.textMuted },
+      ...(bar ? [{ text: formatCompactAxis(bar.v), color: bar.c >= bar.o ? this.theme.up : this.theme.down }] : []),
+    ]);
+  }
+
+  /** Bar index the legends describe: the hovered bar, else the latest one. */
+  private legendIndex(): number {
+    const raw = this.hover ? Math.round(this.indexForX(this.hover.x)) : this.bars.length - 1;
+    return Math.max(0, Math.min(this.bars.length - 1, raw));
+  }
+
+  private paneLegend(pane: PaneRect, items: Array<{ text: string; color: string }>): void {
+    const ctx = this.ctx;
+    ctx.save();
     ctx.font = "10px ui-sans-serif, system-ui";
     ctx.textAlign = "left";
-    ctx.fillText("Volume", 6, pane.top + 12);
+    ctx.textBaseline = "middle";
+    let x = 6;
+    const y = pane.top + 10;
+    const plotW = this.width - AXIS_W;
+    for (const item of items) {
+      const w = ctx.measureText(item.text).width;
+      if (x + w > plotW - 6) break;
+      ctx.fillStyle = this.theme.background;
+      ctx.globalAlpha = 0.6;
+      ctx.fillRect(x - 2, y - 7, w + 4, 14);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.text, x, y);
+      x += w + 8;
+    }
+    ctx.restore();
   }
 
   private drawIndicatorPane(ind: IndicatorInstance, pane: PaneRect, plotW: number): void {
@@ -956,8 +1664,9 @@ export class ChartEngine {
       } else {
         ctx.beginPath();
         ctx.strokeStyle = plot.color;
-        ctx.lineWidth = 1.4;
-        if (plot.dashed) ctx.setLineDash([4, 3]);
+        ctx.lineWidth = plot.lineWidth ?? 1.4;
+        if (plot.lineStyle) ctx.setLineDash(styleForLine(plot.lineStyle, ctx.lineWidth));
+        else if (plot.dashed) ctx.setLineDash([4, 3]);
         let started = false;
         for (let i = from; i <= to; i++) {
           const v = plot.values[i];
@@ -977,10 +1686,14 @@ export class ChartEngine {
       }
     }
     ctx.restore();
-    ctx.fillStyle = this.theme.textMuted;
-    ctx.font = "10px ui-sans-serif, system-ui";
-    ctx.textAlign = "left";
-    ctx.fillText(ind.label, 6, pane.top + 12);
+    const idx = this.legendIndex();
+    const items: Array<{ text: string; color: string }> = [{ text: ind.label, color: this.theme.textMuted }];
+    for (const plot of ind.plots) {
+      const v = plot.values[idx];
+      if (v === null || v === undefined || !Number.isFinite(v)) continue;
+      items.push({ text: formatIndicatorValue(v), color: plot.type === "histogram" ? (v >= 0 ? this.theme.up : this.theme.down) : plot.color });
+    }
+    this.paneLegend(pane, items);
   }
 
   private drawOverlays(plotW: number): void {
@@ -996,8 +1709,9 @@ export class ChartEngine {
       for (const plot of ind.plots) {
         ctx.beginPath();
         ctx.strokeStyle = plot.color;
-        ctx.lineWidth = 1.5;
-        if (plot.dashed) ctx.setLineDash([4, 3]);
+        ctx.lineWidth = plot.lineWidth ?? 1.5;
+        if (plot.lineStyle) ctx.setLineDash(styleForLine(plot.lineStyle, ctx.lineWidth));
+        else if (plot.dashed) ctx.setLineDash([4, 3]);
         let started = false;
         for (let i = from; i <= to; i++) {
           const v = plot.values[i];
@@ -1126,72 +1840,134 @@ export class ChartEngine {
 
   private drawLegend(plotW: number): void {
     const ctx = this.ctx;
-    const { from } = this.getVisibleRange();
-    const avg = this.indicatorBundle();
-    const last = this.bars[Math.min(this.bars.length - 1, Math.round(this.hover ? this.indexForX(this.hover.x) : this.bars.length - 1))];
-    const referenced = this.hover ? this.indexForX(this.hover.x) : this.bars.length - 1;
     ctx.save();
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.font = "600 11px ui-sans-serif, system-ui";
     ctx.fillStyle = this.theme.text;
-    const sourceLabel = this.meta.provider ? this.meta.provider.toUpperCase() : "";
-    ctx.fillText(`${this.meta.symbol ?? ""}  ·  ${this.meta.timeframe ?? ""}`, 8, LEGEND_H / 2);
-    const w1 = ctx.measureText(`${this.meta.symbol ?? ""}  ·  ${this.meta.timeframe ?? ""}`).width;
+    const title = `${this.meta.symbol ?? ""}  ·  ${this.meta.timeframe ?? ""}`;
+    ctx.fillText(title, 8, LEGEND_H / 2);
+    let x = 8 + ctx.measureText(title).width + 8;
     ctx.font = "10px ui-sans-serif, system-ui";
     ctx.fillStyle = this.theme.textMuted;
-    if (plotW > 620) ctx.fillText(sourceLabel, 8 + w1 + 8, LEGEND_H / 2);
-    if (last && Number.isFinite(referenced) && plotW > 560) {
-      ctx.textAlign = "right";
-      const idx = Math.max(0, Math.min(this.bars.length - 1, Math.round(referenced)));
-      const bar = this.bars[idx];
-      if (bar) {
-        const up = bar.c >= bar.o;
-        ctx.fillStyle = up ? this.theme.up : this.theme.down;
-        ctx.font = "10px ui-monospace, monospace";
-        ctx.fillText(
-          `O ${this.formatPrice(bar.o)}  H ${this.formatPrice(bar.h)}  L ${this.formatPrice(bar.l)}  C ${this.formatPrice(bar.c)}  V ${formatCompactAxis(bar.v)}`,
-          plotW - 8,
-          LEGEND_H / 2,
-        );
-      }
+    const sourceLabel = this.meta.provider ? this.meta.provider.toUpperCase() : "";
+    if (plotW > 700 && sourceLabel) {
+      ctx.fillText(sourceLabel, x, LEGEND_H / 2);
+      x += ctx.measureText(sourceLabel).width + 10;
     }
+    const idx = this.legendIndex();
+    const bar = this.bars[idx];
+    if (bar && plotW > 360) {
+      const prev = this.bars[idx - 1];
+      const up = bar.c >= bar.o;
+      const change = prev ? bar.c - prev.c : bar.c - bar.o;
+      const changePct = prev && prev.c ? (change / prev.c) * 100 : 0;
+      const parts: Array<[string, string]> = [
+        ["", this.fullFormatter.format(bar.t)],
+        ["O", this.formatPrice(bar.o)],
+        ["H", this.formatPrice(bar.h)],
+        ["L", this.formatPrice(bar.l)],
+        ["C", this.formatPrice(bar.c)],
+        ["", `${change >= 0 ? "+" : ""}${this.formatPrice(change)} (${change >= 0 ? "+" : ""}${changePct.toFixed(2)}%)`],
+        ["V", formatCompactAxis(bar.v)],
+      ];
+      ctx.font = "10px ui-monospace, monospace";
+      // Right-aligned block; falls back to fewer fields on narrow charts.
+      const segments = parts.map(([k, v]) => (k ? `${k} ${v}` : v));
+      let text = segments.join("  ");
+      if (ctx.measureText(text).width > plotW - x - 12) text = segments.slice(1, 5).join("  ");
+      if (ctx.measureText(text).width > plotW - x - 12) text = `C ${this.formatPrice(bar.c)}`;
+      ctx.textAlign = "right";
+      ctx.fillStyle = up ? this.theme.up : this.theme.down;
+      ctx.fillText(text, plotW - 8, LEGEND_H / 2);
+    }
+    const avg = this.indicatorBundle();
     if (avg.length) {
       ctx.textAlign = "left";
       ctx.font = "10px ui-sans-serif, system-ui";
-      let x = 8;
+      let lx = 8;
       for (const item of avg) {
         const w = ctx.measureText(item.label).width;
-        if (x + w > plotW - 8) break;
+        if (lx + w > plotW - 8) break;
+        ctx.fillStyle = this.theme.background;
+        ctx.globalAlpha = 0.55;
+        ctx.fillRect(lx - 2, LEGEND_H / 2 + 6, w + 4, 13);
+        ctx.globalAlpha = 1;
         ctx.fillStyle = item.color;
-        ctx.fillText(item.label, x, LEGEND_H / 2 + 12);
-        x += w + 12;
+        ctx.fillText(item.label, lx, LEGEND_H / 2 + 12);
+        lx += w + 12;
       }
     }
     ctx.restore();
-    void from;
   }
 
   /** Legend values for overlay indicators at the hovered/last bar. */
   private indicatorBundle(): Array<{ label: string; color: string }> {
-    const idx = Math.max(0, Math.min(this.bars.length - 1, Math.round(this.hover ? this.indexForX(this.hover.x) : this.bars.length - 1)));
+    const idx = this.legendIndex();
     const out: Array<{ label: string; color: string }> = [];
     for (const ind of this.indicators) {
       if (!ind.visible || ind.placement !== "overlay") continue;
       for (const plot of ind.plots) {
+        if (plot.legend === false) continue;
         const v = plot.values[idx];
-        if (v === null || v === undefined) continue;
+        if (v === null || v === undefined || !Number.isFinite(v)) continue;
         out.push({ label: `${plot.label} ${v.toFixed(this.meta.precision ?? 2)}`, color: plot.color });
       }
     }
     return out;
   }
 
+  /** Pane separators: a hairline, highlighted while hovered or dragged. */
+  private drawSeparators(plotW: number): void {
+    if (this.panes.length < 2) return;
+    const ctx = this.ctx;
+    ctx.save();
+    for (let i = 1; i < this.panes.length; i++) {
+      const y = Math.round(this.panes[i].top) + 0.5;
+      const active =
+        (this.dragging?.mode === "separator" && this.dragging.separatorIndex === i) ||
+        (!this.dragging && this.hover !== null && Math.abs(this.hover.y - this.panes[i].top) <= SEPARATOR_GRAB);
+      ctx.strokeStyle = active ? this.theme.hover : this.theme.border;
+      ctx.lineWidth = active ? 3 : 1;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(plotW + AXIS_W, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /** Bottom-right corner: "A" auto-scale toggle for the price pane. */
+  private drawCorner(plotW: number): void {
+    const ctx = this.ctx;
+    const auto = !this.priceScales.has("main");
+    const x = plotW;
+    const y = this.height - TIME_H;
+    ctx.save();
+    ctx.fillStyle = this.theme.background;
+    ctx.fillRect(x + 1, y + 1, AXIS_W - 1, TIME_H - 1);
+    ctx.font = "600 10px ui-sans-serif, system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const label = auto ? "AUTO" : "MANUAL";
+    const w = ctx.measureText(label).width + 12;
+    ctx.fillStyle = auto ? this.theme.selection : this.theme.textMuted;
+    ctx.globalAlpha = auto ? 0.18 : 0.12;
+    ctx.fillRect(x + AXIS_W / 2 - w / 2, y + 5, w, TIME_H - 10);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = auto ? this.theme.selection : this.theme.textMuted;
+    ctx.fillText(label, x + AXIS_W / 2, y + TIME_H / 2);
+    ctx.restore();
+  }
+
   private drawCrosshair(plotW: number): void {
     const ctx = this.ctx;
     if (!this.hover) return;
     const { x, y } = this.hover;
-    const pane = this.panes.find((p) => y >= p.top && y <= p.top + p.height) ?? this.mainPane();
+    const pane = this.panes[this.paneIndexAt(y)] ?? this.mainPane();
+    const idx = Math.max(0, Math.min(this.bars.length - 1, Math.round(this.indexForX(x))));
+    // Vertical line snaps to the centre of the bar the legend describes.
+    const vx = this.bars.length ? Math.round(this.xForIndex(idx)) + 0.5 : Math.round(x) + 0.5;
     ctx.save();
     ctx.strokeStyle = this.theme.crosshair;
     ctx.setLineDash([3, 3]);
@@ -1199,47 +1975,44 @@ export class ChartEngine {
     ctx.beginPath();
     ctx.moveTo(0, Math.round(y) + 0.5);
     ctx.lineTo(plotW, Math.round(y) + 0.5);
-    ctx.moveTo(Math.round(x) + 0.5, this.panes[0].top);
-    ctx.lineTo(Math.round(x) + 0.5, this.height - TIME_H);
+    ctx.moveTo(vx, this.panes[0].top);
+    ctx.lineTo(vx, this.height - TIME_H);
     ctx.stroke();
     ctx.setLineDash([]);
 
     // Price tag
     const value = this.yToValue(y, pane);
     const label = pane.id === "main" ? this.formatPrice(value) : formatCompactAxis(value);
-    ctx.fillStyle = this.theme.crosshair;
+    ctx.fillStyle = this.theme.labelBg;
     ctx.fillRect(plotW, y - 9, AXIS_W, 18);
-    ctx.fillStyle = this.theme.background;
+    ctx.fillStyle = this.theme.labelText;
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillText(label, plotW + 5, y);
 
     // Time tag
-    const idx = Math.max(0, Math.min(this.bars.length - 1, Math.round(this.indexForX(x))));
     const bar = this.bars[idx];
     if (bar) {
       const text = this.fullFormatter.format(bar.t);
       ctx.font = "10px ui-monospace, monospace";
       const w = ctx.measureText(text).width + 14;
-      ctx.fillStyle = this.theme.crosshair;
-      ctx.fillRect(x - w / 2, this.height - TIME_H, w, 18);
-      ctx.fillStyle = this.theme.background;
+      const tx = clamp(vx - w / 2, 0, plotW - w);
+      ctx.fillStyle = this.theme.labelBg;
+      ctx.fillRect(tx, this.height - TIME_H + 2, w, 18);
+      ctx.fillStyle = this.theme.labelText;
       ctx.textAlign = "center";
-      ctx.fillText(text, x, this.height - TIME_H + 9);
+      ctx.fillText(text, tx + w / 2, this.height - TIME_H + 11);
     }
     ctx.restore();
   }
 
-  private drawEmpty(plotW: number): void {
-    const ctx = this.ctx;
-    const pane = this.mainPane();
-    ctx.save();
-    ctx.fillStyle = this.theme.textMuted;
-    ctx.font = "12px ui-sans-serif, system-ui";
-    ctx.textAlign = "center";
-    ctx.fillText("No candles for this instrument / timeframe", plotW / 2, pane.top + pane.height / 2 + 24);
-    ctx.restore();
+  /**
+   * Empty chart: the panel shows the reason as HTML ("Loading candles…" or "No candles available" + provider message),
+   * so the canvas stays blank instead of drawing a second, overlapping message.
+   */
+  private drawEmpty(_plotW: number): void {
+    void _plotW;
   }
 
   // ── Drawings ──────────────────────────────────────────────────────────────
@@ -1254,11 +2027,11 @@ export class ChartEngine {
     ctx.setLineDash(styleForLine(style.lineStyle, style.lineWidth));
   }
 
-  private renderDrawing(d: Drawing, selected: boolean): void {
+  private renderDrawing(d: Drawing, selected: boolean, hovered = false): void {
     const ctx = this.ctx;
     if (!d.points.length) return;
     const pts = this.drawingCoords(d.points);
-    const style = d.style;
+    const style = { ...d.style, textColor: this.textColor(d.style.textColor) };
     ctx.save();
     this.applyStroke(style);
     ctx.font = `${style.fontSize}px ui-sans-serif, system-ui`;
@@ -1295,30 +2068,19 @@ export class ChartEngine {
       case "arrow": {
         if (pts.length < 2) break;
         let [a, b] = pts;
-        if (d.type === "ray" || d.type === "extended") {
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const len = Math.hypot(dx, dy) || 1;
-          if (d.type === "ray") {
-            const scale = (plotW - a.x) / (dx || 1);
-            b = { x: a.x + dx * Math.max(0, scale), y: a.y + dy * Math.max(0, scale) };
-          } else {
-            const scale = (plotW + Math.abs(a.x)) / Math.abs(dx || 1);
-            const fwd = { x: a.x + dx * scale, y: a.y + dy * scale };
-            const back = { x: a.x - dx * scale, y: a.y - dy * scale };
-            ctx.beginPath();
-            ctx.moveTo(back.x, back.y);
-            ctx.lineTo(fwd.x, fwd.y);
-            ctx.stroke();
-            a = back;
-            b = fwd;
-          }
-          void len;
+        // Same geometry as hit-testing: the visible extension is exactly what selects the object.
+        if (d.type === "ray") b = this.extendRay(a, b, plotW);
+        else if (d.type === "extended") {
+          const fwd = this.extendRay(a, b, plotW);
+          const back = this.extendRay(b, a, plotW);
+          a = back;
+          b = fwd;
         }
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
         ctx.stroke();
+        if (d.type === "ray" || d.type === "extended") [a, b] = pts;
         if (d.type === "arrow") {
           const angle = Math.atan2(b.y - a.y, b.x - a.x);
           const size = 8 + style.lineWidth * 2;
@@ -1965,17 +2727,29 @@ export class ChartEngine {
         break;
     }
 
-    if (selected) {
+    if (selected || hovered) {
       ctx.setLineDash([]);
       ctx.strokeStyle = this.theme.selection;
       ctx.lineWidth = 1;
-      for (const p of pts) {
+      ctx.globalAlpha = selected ? 1 : 0.6;
+      for (const i of this.handleIndices(d)) {
+        const p = pts[i];
+        if (!p) continue;
         ctx.fillStyle = this.theme.background;
-        ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
-        ctx.strokeRect(p.x - 4, p.y - 4, 8, 8);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, selected ? 4.5 : 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
+      ctx.globalAlpha = 1;
     }
     ctx.restore();
+  }
+
+  /** Points that can be dragged individually (freehand strokes only move as a whole). */
+  private handleIndices(d: Drawing): number[] {
+    if (d.type === "brush" || d.type === "highlighter") return [];
+    return d.points.map((_, i) => i);
   }
 
   private tagRight(text: string, y: number, color: string): void {
@@ -1987,7 +2761,7 @@ export class ChartEngine {
     const w = ctx.measureText(text).width + 10;
     ctx.fillStyle = color;
     ctx.fillRect(plotW - w, y - 8, w, 16);
-    ctx.fillStyle = "#0b1220";
+    ctx.fillStyle = readableOn(color);
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillText(text, plotW - w + 5, y);
@@ -1996,165 +2770,347 @@ export class ChartEngine {
 
   private renderDraft(): void {
     const ctx = this.ctx;
-    this.applyStroke({ ...{ color: this.theme.selection, lineWidth: 1.2, lineStyle: "dashed", fillOpacity: 0.1, textColor: this.theme.text, fontSize: 12 } });
-    const pts = this.drawingCoords(this.draft);
-    ctx.beginPath();
-    if (pts.length === 1) {
-      ctx.arc(pts[0].x, pts[0].y, 3, 0, Math.PI * 2);
-      ctx.stroke();
-      if (this.hover) {
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x, pts[0].y);
-        ctx.lineTo(this.hover.x, this.hover.y);
-        ctx.stroke();
-      }
-    } else {
+    const type = (this.draftType ?? this.tool) as Drawing["type"];
+    // Live preview: the real object with the pointer as its next point, so the user sees the final shape.
+    const points = this.draft.slice();
+    if (this.hover && !this.isBrushing && pointsNeeded(type) !== 0) {
+      points.push(this.snapPoint({ time: this.timeForIndex(this.indexForX(this.hover.x)), price: this.priceForY(this.hover.y) }));
+    }
+    if (points.length >= 2 || this.isBrushing) {
+      const preview = this.buildDrawing(type, points);
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      this.renderDrawing(preview, false);
+      ctx.restore();
+    }
+    ctx.save();
+    this.applyStroke({ color: this.theme.selection, lineWidth: 1.2, lineStyle: "dashed", fillOpacity: 0.1, textColor: this.theme.text, fontSize: 12 });
+    const pts = this.drawingCoords(points);
+    if (pointsNeeded(type) !== 2 && pts.length >= 2 && !this.isBrushing) {
+      ctx.beginPath();
       pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
-      for (const p of pts) {
-        ctx.fillStyle = this.theme.selection;
-        ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
-      }
     }
     ctx.setLineDash([]);
+    for (const p of this.drawingCoords(this.draft)) {
+      ctx.fillStyle = this.theme.selection;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Hit geometry of a drawing, built with the same maths as renderDrawing (extended rays, fib levels, fans …),
+   * so every visible part of an object is selectable and nothing invisible is.
+   */
+  private hitGeometry(d: Drawing, pts: Array<{ x: number; y: number }>): HitGeometry {
+    const g: HitGeometry = { segs: [], rects: [], polys: [], circles: [], ellipses: [], rings: [] };
+    const plotW = this.width - AXIS_W;
+    const main = this.mainPane();
+    const seg = (a: { x: number; y: number }, b: { x: number; y: number }) => g.segs.push([a.x, a.y, b.x, b.y]);
+    const polyline = (list: Array<{ x: number; y: number }>) => {
+      for (let i = 1; i < list.length; i++) seg(list[i - 1], list[i]);
+    };
+    const rect2 = (a: { x: number; y: number }, b: { x: number; y: number }) => g.rects.push([Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y)]);
+    const [a, b, c] = pts;
+    const ctx = this.ctx;
+    switch (d.type) {
+      case "horizontal":
+        seg({ x: 0, y: a.y }, { x: plotW, y: a.y });
+        break;
+      case "priceLabel": {
+        ctx.save();
+        ctx.font = "10px ui-monospace, monospace";
+        const w = ctx.measureText(d.text || this.formatPrice(d.points[0].price)).width + 10;
+        ctx.restore();
+        g.rects.push([plotW - w, a.y - 8, plotW, a.y + 8]);
+        break;
+      }
+      case "vertical":
+        seg({ x: a.x, y: main.top }, { x: a.x, y: main.top + main.height });
+        break;
+      case "trendline":
+      case "arrow":
+        if (b) seg(a, b);
+        break;
+      case "ray":
+        if (b) seg(a, this.extendRay(a, b, plotW));
+        break;
+      case "extended":
+        if (b) seg(this.extendRay(b, a, plotW), this.extendRay(a, b, plotW));
+        break;
+      case "hray":
+        seg(a, { x: Math.max(a.x, plotW), y: a.y });
+        break;
+      case "hsegment":
+        if (b) seg(a, { x: b.x, y: a.y });
+        break;
+      case "vsegment":
+        if (b) seg(a, { x: a.x, y: b.y });
+        break;
+      case "rectangle":
+      case "measure":
+      case "priceRange":
+      case "dateRange":
+      case "gannBox":
+      case "gannSquare":
+        if (b) rect2(a, b);
+        break;
+      case "ellipse":
+        if (b) g.ellipses.push([(a.x + b.x) / 2, (a.y + b.y) / 2, Math.max(1, Math.abs(b.x - a.x) / 2), Math.max(1, Math.abs(b.y - a.y) / 2)]);
+        break;
+      case "circle":
+        if (b) g.circles.push([a.x, a.y, Math.hypot(b.x - a.x, b.y - a.y)]);
+        break;
+      case "triangle":
+      case "polygon":
+        if (pts.length >= 3) g.polys.push(pts);
+        polyline([...pts, pts[0]]);
+        break;
+      case "polyline":
+      case "path":
+      case "brush":
+      case "highlighter":
+      case "elliottImpulse":
+      case "elliottCorrection":
+      case "abcd":
+        polyline(pts);
+        break;
+      case "headShoulders":
+        polyline(pts);
+        if (pts.length >= 5) seg(pts[2], this.extendRay(pts[2], pts[4], plotW));
+        break;
+      case "arc":
+        if (pts.length >= 3) {
+          const cp = { x: 2 * b.x - (a.x + c.x) / 2, y: 2 * b.y - (a.y + c.y) / 2 };
+          const samples: Array<{ x: number; y: number }> = [];
+          for (let i = 0; i <= 24; i++) {
+            const t = i / 24;
+            samples.push({ x: (1 - t) ** 2 * a.x + 2 * (1 - t) * t * cp.x + t * t * c.x, y: (1 - t) ** 2 * a.y + 2 * (1 - t) * t * cp.y + t * t * c.y });
+          }
+          polyline(samples);
+        }
+        break;
+      case "text": {
+        ctx.save();
+        ctx.font = `${d.style.fontSize}px ui-sans-serif, system-ui`;
+        const w = ctx.measureText(d.text || "").width + 8;
+        ctx.restore();
+        g.rects.push([a.x - 3, a.y - 9, a.x - 3 + Math.max(16, w), a.y + 9]);
+        break;
+      }
+      case "note": {
+        ctx.save();
+        ctx.font = `${d.style.fontSize}px ui-sans-serif, system-ui`;
+        const w = ctx.measureText(d.text || "Note").width + 12;
+        ctx.restore();
+        g.rects.push([a.x - 6, a.y - 22 - (d.style.fontSize + 10) / 2, a.x + 8 + w, a.y + 6]);
+        break;
+      }
+      case "callout": {
+        if (!b) break;
+        seg(a, b);
+        ctx.save();
+        ctx.font = `${d.style.fontSize}px ui-sans-serif, system-ui`;
+        const w = ctx.measureText(d.text || "Callout").width + 12;
+        ctx.restore();
+        const h = d.style.fontSize + 10;
+        g.rects.push([b.x, b.y - 10 - h / 2, b.x + w, b.y - 10 + h / 2]);
+        break;
+      }
+      case "channel": {
+        if (pts.length < 3) break;
+        const width = c.y - a.y;
+        const a2 = { x: a.x, y: a.y + width };
+        const b2 = { x: b.x, y: b.y + width };
+        seg(a, b);
+        seg(a2, b2);
+        g.polys.push([a, b, b2, a2]);
+        break;
+      }
+      case "pitchfork": {
+        if (pts.length < 3) break;
+        const m = { x: (b.x + c.x) / 2, y: (b.y + c.y) / 2 };
+        const dir = { x: m.x - a.x, y: m.y - a.y };
+        const along = (p: { x: number; y: number }) => this.extendRay(p, { x: p.x + dir.x, y: p.y + dir.y }, plotW);
+        seg(a, along(m));
+        seg(b, along(b));
+        seg(c, along(c));
+        seg(b, c);
+        break;
+      }
+      case "fibRetracement":
+      case "fibExtensionLevels": {
+        if (!b) break;
+        const ratios = d.fibRatios ?? (d.type === "fibExtensionLevels" ? FIB_EXTENSION_RATIOS : [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]);
+        const x1 = Math.min(a.x, b.x);
+        for (const r of ratios) {
+          const y = this.yForPrice(d.points[0].price + (d.points[1].price - d.points[0].price) * r);
+          seg({ x: x1, y }, { x: plotW, y });
+        }
+        seg(a, b);
+        break;
+      }
+      case "fibExtension": {
+        if (pts.length < 3) break;
+        const [pa, pb, pc] = d.points;
+        for (const r of d.fibRatios ?? [0, 0.618, 1, 1.272, 1.618, 2, 2.618]) {
+          const y = this.yForPrice(pc.price + (pb.price - pa.price) * r);
+          seg({ x: c.x, y }, { x: plotW, y });
+        }
+        polyline(pts);
+        break;
+      }
+      case "fibFan": {
+        if (!b) break;
+        for (const r of d.fibRatios ?? [0.236, 0.382, 0.5, 0.618, 0.786, 1]) {
+          const ty = b.y + (a.y - b.y) * (1 - r);
+          seg(a, this.extendRay(a, { x: b.x, y: ty }, plotW));
+        }
+        seg(a, b);
+        break;
+      }
+      case "fibArcs": {
+        if (!b) break;
+        const radius = Math.hypot(b.x - a.x, b.y - a.y);
+        const upward = b.y > a.y;
+        for (const r of d.fibRatios ?? [0.382, 0.5, 0.618, 1]) g.rings.push([b.x, b.y, radius * r, upward ? -1 : 1]);
+        seg(a, b);
+        break;
+      }
+      case "fibTimeZones": {
+        if (!b) break;
+        const i0 = this.indexForTime(d.points[0].time);
+        const unit = this.indexForTime(d.points[1].time) - i0;
+        if (Math.abs(unit) < 0.5) break;
+        for (const n of FIB_TIME_SEQUENCE) {
+          const x = this.xForIndex(i0 + n * unit);
+          if (x < -2 || x > plotW + 2) continue;
+          seg({ x, y: main.top }, { x, y: main.top + main.height });
+        }
+        break;
+      }
+      case "fibChannel": {
+        if (pts.length < 3) break;
+        const w = c.y - (a.y + ((b.y - a.y) * (c.x - a.x)) / ((b.x - a.x) || 1));
+        for (const r of d.fibRatios ?? [0, 0.382, 0.618, 1, 1.618]) {
+          const s0 = { x: a.x, y: a.y + w * r };
+          const s1 = { x: b.x, y: b.y + w * r };
+          seg(s0, this.extendRay(s0, s1, plotW));
+        }
+        break;
+      }
+      case "gannFan": {
+        if (!b) break;
+        const dx = b.x - a.x || 1;
+        const dy = b.y - a.y;
+        for (const [ratio] of GANN_FAN_RATIOS) seg(a, this.extendRay(a, { x: a.x + dx, y: a.y + dy * ratio }, plotW));
+        break;
+      }
+      case "priceChannel":
+      case "regression": {
+        if (!b) break;
+        const range = this.barRange(d.points[0].time, d.points[1].time);
+        if (!range) break;
+        if (d.type === "priceChannel") {
+          let hi = -Infinity;
+          let lo = Infinity;
+          for (let i = range.from; i <= range.to; i++) {
+            hi = Math.max(hi, this.bars[i].h);
+            lo = Math.min(lo, this.bars[i].l);
+          }
+          g.rects.push([this.xForIndex(range.from), this.yForPrice(hi), this.xForIndex(range.to), this.yForPrice(lo)]);
+        } else {
+          const closes = this.bars.slice(range.from, range.to + 1).map((bar) => bar.c);
+          const fit = linearRegression(closes);
+          if (!fit) break;
+          const n = closes.length - 1;
+          const x0 = this.xForIndex(range.from);
+          const x1 = this.xForIndex(range.to);
+          for (const k of [-2, 0, 2]) seg({ x: x0, y: this.yForPrice(fit.intercept + k * fit.sigma) }, { x: x1, y: this.yForPrice(fit.intercept + fit.slope * n + k * fit.sigma) });
+          g.polys.push([
+            { x: x0, y: this.yForPrice(fit.intercept + 2 * fit.sigma) },
+            { x: x1, y: this.yForPrice(fit.intercept + fit.slope * n + 2 * fit.sigma) },
+            { x: x1, y: this.yForPrice(fit.intercept + fit.slope * n - 2 * fit.sigma) },
+            { x: x0, y: this.yForPrice(fit.intercept - 2 * fit.sigma) },
+          ]);
+        }
+        break;
+      }
+      case "barsPattern": {
+        if (pts.length < 3) break;
+        g.rects.push([Math.min(a.x, b.x), main.top + 2, Math.max(a.x, b.x), main.top + main.height - 2]);
+        const range = this.barRange(d.points[0].time, d.points[1].time);
+        if (range) {
+          const shift = Math.round(this.indexForTime(d.points[2].time)) - range.from;
+          const priceShift = d.points[2].price - this.bars[range.from].o;
+          let hi = -Infinity;
+          let lo = Infinity;
+          for (let i = range.from; i <= range.to; i++) {
+            hi = Math.max(hi, this.bars[i].h);
+            lo = Math.min(lo, this.bars[i].l);
+          }
+          g.rects.push([this.xForIndex(range.from + shift), this.yForPrice(hi + priceShift), this.xForIndex(range.to + shift), this.yForPrice(lo + priceShift)]);
+        }
+        break;
+      }
+      case "longPosition":
+      case "shortPosition": {
+        if (pts.length < 3) break;
+        const right = Math.max(a.x, c.x) + 120;
+        g.rects.push([a.x, Math.min(a.y, b.y, c.y), right, Math.max(a.y, b.y, c.y)]);
+        break;
+      }
+      default:
+        if (pts.length >= 2) polyline(pts);
+        break;
+    }
+    return g;
   }
 
   private hitTest(x: number, y: number): { drawing: Drawing; pointIndex: number | null } | null {
+    if (!this.options.drawingsVisible) return null;
     for (let i = this.drawings.length - 1; i >= 0; i--) {
       const d = this.drawings[i];
-      if (d.hidden || d.locked || !this.options.drawingsVisible) continue;
+      if (d.hidden) continue;
       const pts = this.drawingCoords(d.points);
       if (!pts.length) continue;
-      // vertex handles first
-      for (let p = 0; p < pts.length; p++) {
-        if (Math.hypot(pts[p].x - x, pts[p].y - y) <= 6) return { drawing: d, pointIndex: p };
+      // Anchor handles first (resizing), then the body (moving).
+      for (const p of this.handleIndices(d)) {
+        if (pts[p] && Math.hypot(pts[p].x - x, pts[p].y - y) <= 7) return { drawing: d, pointIndex: p };
       }
-      const p0 = pts[0];
-      switch (d.type) {
-        case "horizontal":
-        case "hray":
-        case "priceLabel":
-          if (Math.abs(y - p0.y) <= 5) return { drawing: d, pointIndex: null };
-          break;
-        case "vertical":
-          if (Math.abs(x - p0.x) <= 5) return { drawing: d, pointIndex: null };
-          break;
-        case "rectangle":
-        case "ellipse":
-        case "measure":
-        case "longPosition":
-        case "shortPosition": {
-          if (d.type === "longPosition" || d.type === "shortPosition") {
-            if (pts.length >= 3) {
-              const entry = pts[0];
-              const top = Math.min(entry.y, pts[1].y, pts[2].y);
-              const bottom = Math.max(entry.y, pts[1].y, pts[2].y);
-              if (x >= entry.x && y >= top && y <= bottom) return { drawing: d, pointIndex: null };
-            }
-            break;
-          }
-          if (pts.length >= 2 && pointInRect(x, y, pts[0].x, pts[0].y, pts[1].x, pts[1].y)) {
-            return { drawing: d, pointIndex: null };
-          }
+      const tol = 5 + Math.min(10, (d.style.lineWidth ?? 1) / 2);
+      const g = this.hitGeometry(d, pts);
+      let hit = false;
+      for (const [x1, y1, x2, y2] of g.segs) {
+        if (distToSegment(x, y, x1, y1, x2, y2) <= tol) {
+          hit = true;
           break;
         }
-        case "trendline":
-        case "ray":
-        case "extended":
-        case "arrow":
-        case "channel":
-        case "triangle":
-        case "fibRetracement":
-        case "fibExtension":
-        case "fibExtensionLevels":
-        case "fibFan":
-        case "brush": {
-          for (let p = 1; p < pts.length; p++) {
-            if (distToSegment(x, y, pts[p - 1].x, pts[p - 1].y, pts[p].x, pts[p].y) <= 6) {
-              return { drawing: d, pointIndex: null };
-            }
-          }
-          if (d.type.startsWith("fib")) {
-            const a = pts[0];
-            const b = pts[1];
-            if (a && b) {
-              const ratios = d.fibRatios ?? [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-              for (const r of ratios) {
-                const ly = a.y + (b.y - a.y) * r;
-                if (Math.abs(y - ly) <= 4 && x >= Math.min(a.x, b.x)) return { drawing: d, pointIndex: null };
-              }
-            }
-          }
-          break;
-        }
-        case "text":
-          if (Math.abs(x - p0.x) < 60 && Math.abs(y - p0.y) < 12) return { drawing: d, pointIndex: null };
-          break;
-        default:
-          if (this.hitGeneric(d, pts, x, y)) return { drawing: d, pointIndex: null };
-          break;
       }
+      if (!hit) hit = g.rects.some(([x1, y1, x2, y2]) => pointInRect(x, y, x1, y1, x2, y2, 4));
+      if (!hit) hit = g.polys.some((poly) => pointInPolygon(x, y, poly));
+      if (!hit) hit = g.circles.some(([cx, cy, r]) => Math.hypot(x - cx, y - cy) <= r + tol);
+      if (!hit) hit = g.ellipses.some(([cx, cy, rx, ry]) => ((x - cx) / (rx + tol)) ** 2 + ((y - cy) / (ry + tol)) ** 2 <= 1);
+      if (!hit) {
+        hit = g.rings.some(([cx, cy, r, side]) => Math.abs(Math.hypot(x - cx, y - cy) - r) <= tol && (side < 0 ? y <= cy + tol : y >= cy - tol));
+      }
+      if (hit) return { drawing: d, pointIndex: null };
     }
     return null;
   }
 
-  private hitGeneric(d: Drawing, pts: Array<{ x: number; y: number }>, x: number, y: number): boolean {
-    const near = (poly: Array<{ x: number; y: number }>, closed = false) => {
-      for (let i = 1; i < poly.length; i++) if (distToSegment(x, y, poly[i - 1].x, poly[i - 1].y, poly[i].x, poly[i].y) <= 6) return true;
-      if (closed && poly.length > 2) {
-        const a = poly[poly.length - 1];
-        if (distToSegment(x, y, a.x, a.y, poly[0].x, poly[0].y) <= 6) return true;
-      }
-      return false;
-    };
-    const bbox = (pad = 4) => {
-      const xs = pts.map((p) => p.x);
-      const ys = pts.map((p) => p.y);
-      return pointInRect(x, y, Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), pad);
-    };
-    switch (d.type) {
-      case "hsegment":
-        return pts.length >= 2 && distToSegment(x, y, pts[0].x, pts[0].y, pts[1].x, pts[0].y) <= 6;
-      case "vsegment":
-        return pts.length >= 2 && distToSegment(x, y, pts[0].x, pts[0].y, pts[0].x, pts[1].y) <= 6;
-      case "circle": {
-        if (pts.length < 2) return false;
-        const r = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-        return Math.hypot(x - pts[0].x, y - pts[0].y) <= r + 5;
-      }
-      case "polygon":
-        return near(pts, true) || bbox(0);
-      case "polyline":
-      case "path":
-      case "arc":
-      case "elliottImpulse":
-      case "elliottCorrection":
-      case "abcd":
-      case "headShoulders":
-      case "highlighter":
-      case "pitchfork":
-      case "fibChannel":
-      case "gannFan":
-      case "fibArcs":
-        return near(pts);
-      case "note":
-        return pointInRect(x, y, pts[0].x - 6, pts[0].y - 30, pts[0].x + 140, pts[0].y + 6, 2);
-      case "callout":
-        return near(pts) || (pts[1] ? pointInRect(x, y, pts[1].x, pts[1].y - 20, pts[1].x + 140, pts[1].y, 2) : false);
-      case "fibTimeZones":
-        return pts.length >= 2 && Math.abs(x - pts[0].x) <= 6;
-      default:
-        return pts.length >= 2 && bbox();
-    }
-  }
-
   // ── Drawing helpers ───────────────────────────────────────────────────────
-  /** Extend the ray a→b until it reaches the right edge of the plot. */
+  /** Far point of the ray a→b (well beyond the canvas in that direction); the canvas clip trims it. */
   private extendRay(a: { x: number; y: number }, b: { x: number; y: number }, plotW: number): { x: number; y: number } {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
-    if (dx <= 0.0001) return { x: b.x + dx * 3, y: b.y + dy * 3 };
-    const t = (plotW - a.x) / dx;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) return { ...b };
+    const reach = (plotW + AXIS_W + this.height) * 3;
+    const t = Math.max(1, reach / len);
     return { x: a.x + dx * t, y: a.y + dy * t };
   }
 
@@ -2227,7 +3183,7 @@ export class ChartEngine {
     ctx.roundRect?.(x - w / 2, y - 8, w, 16, 8);
     if (!ctx.roundRect) ctx.rect(x - w / 2, y - 8, w, 16);
     ctx.fill();
-    ctx.fillStyle = "#0b1220";
+    ctx.fillStyle = readableOn(color);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(label, x, y + 0.5);
@@ -2255,32 +3211,182 @@ export class ChartEngine {
   }
 
   // ── Interaction ───────────────────────────────────────────────────────────
+  private isDrawingTool(): boolean {
+    return this.tool !== "cursor" && this.tool !== "crosshair";
+  }
+
+  private draftProgress(): DraftProgress | null {
+    if (!this.isDrawingTool()) return null;
+    return { tool: this.tool, placed: this.draft.length, needed: pointsNeeded(this.tool) };
+  }
+
+  /** Back to the cursor after a finished or cancelled drawing (unless the user chose "keep drawing mode"). */
+  private finishTool(cancelled: boolean): void {
+    // Auto-follow was paused while points were being placed; resume it if the latest bar is still on screen.
+    if (!this.autoFollow && this.lastBarVisible()) {
+      this.autoFollow = true;
+      this.emitRealtime();
+    }
+    if (!cancelled && this.options.drawingMode === "stay") {
+      this.callbacks.onDraftChange?.(this.draftProgress());
+      return;
+    }
+    if (this.tool === "cursor") {
+      this.callbacks.onDraftChange?.(null);
+      return;
+    }
+    this.tool = "cursor";
+    this.callbacks.onDraftChange?.(null);
+    this.callbacks.onToolChange?.("cursor");
+    this.updateCursor();
+  }
+
+  private cancelLongPress(): void {
+    if (this.longPress) clearTimeout(this.longPress.timer);
+    this.longPress = null;
+  }
+
+  private startLongPress(clientX: number, clientY: number): void {
+    this.cancelLongPress();
+    const timer = setTimeout(() => {
+      this.longPress = null;
+      if (this.pointers.size !== 1) return;
+      // A long press replaces the pan/drag that started with this touch.
+      if (this.dragging && (this.dragging.mode === "object" || this.dragging.mode === "point") && this.dragging.original) {
+        const original = this.dragging.original;
+        this.drawings = this.drawings.map((d) => (d.id === original.id ? original : d));
+      }
+      this.dragging = null;
+      this.lastLongPressMenuAt = Date.now();
+      this.longPressOpen = true;
+      this.emitContextMenu(clientX, clientY);
+    }, LONG_PRESS_MS);
+    this.longPress = { timer, x: clientX, y: clientY };
+  }
+
+  private emitContextMenu(clientX: number, clientY: number): void {
+    if (!this.callbacks.onContextMenu) return;
+    this.layoutPanes();
+    const { x, y } = this.localPoint({ clientX, clientY });
+    const region = this.regionAt(x, y);
+    const plotW = this.width - AXIS_W;
+    let drawingId: string | null = null;
+    if (region.kind === "plot" && region.paneIndex === 0) {
+      const hit = this.hitTest(x, y);
+      if (hit) {
+        drawingId = hit.drawing.id;
+        this.selectedId = drawingId;
+        this.callbacks.onSelectionChange?.(drawingId);
+        this.requestRender();
+      }
+    }
+    const paneIndex = region.kind === "plot" || region.kind === "priceAxis" ? region.paneIndex : null;
+    this.callbacks.onContextMenu({
+      clientX,
+      clientY,
+      price: paneIndex === 0 ? this.yToValue(y, this.panes[0]) : null,
+      time: x < plotW && this.bars.length ? this.timeForIndex(this.indexForX(x)) : null,
+      paneId: paneIndex !== null ? this.panes[paneIndex]?.id ?? null : null,
+      drawingId,
+      region: region.kind === "priceAxis" ? "priceAxis" : region.kind === "timeAxis" ? "timeAxis" : region.kind === "corner" ? "corner" : "plot",
+    });
+  }
+
+  private handleContextMenu(e: MouseEvent): void {
+    e.preventDefault();
+    // Right-click while drawing cancels the unfinished object (never leaves a partial drawing behind).
+    if (this.isDrawingTool() || this.draft.length) {
+      this.draft = [];
+      this.draftType = null;
+      this.draftPress = null;
+      this.isBrushing = false;
+      this.finishTool(true);
+      this.requestRender();
+      return;
+    }
+    // Touch devices fire contextmenu on long-press as well; the long-press timer already opened the menu.
+    if (Date.now() - this.lastLongPressMenuAt < 1500) return;
+    this.emitContextMenu(e.clientX, e.clientY);
+  }
+
   private handlePointerDown(e: PointerEvent): void {
-    this.canvas.focus();
-    this.canvas.setPointerCapture(e.pointerId);
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    this.longPressOpen = false;
+    this.canvas.focus({ preventScroll: true });
+    try {
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer already released */
+    }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 2) {
+      this.cancelLongPress();
       const [a, b] = [...this.pointers.values()];
+      const rect = this.canvas.getBoundingClientRect();
+      const midX = (a.x + b.x) / 2 - rect.left;
       this.pinchStart = {
-        distance: Math.hypot(a.x - b.x, a.y - b.y),
+        distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
         barWidth: this.view.barWidth,
-        offset: this.view.offset,
-        midX: (a.x + b.x) / 2,
+        midX,
+        anchorIndex: this.indexForX(midX),
       };
+      // A second finger turns any single-finger gesture into a pinch: undo a drag that already started.
+      if (this.dragging?.original && (this.dragging.mode === "object" || this.dragging.mode === "point")) {
+        const original = this.dragging.original;
+        this.drawings = this.drawings.map((d) => (d.id === original.id ? original : d));
+      }
+      if (this.isBrushing) {
+        this.isBrushing = false;
+        this.draft = [];
+        this.draftType = null;
+      }
       this.dragging = null;
       return;
     }
+    if (this.pointers.size > 2) return;
+    this.layoutPanes();
     const { x, y, price, time } = this.pointFromEvent(e);
-    const plotW = this.width - AXIS_W;
-    if (x > plotW || y > this.height - TIME_H) return;
+    const region = this.regionAt(x, y);
+    const base = { startX: x, startY: y, startOffset: this.view.offset, startBarWidth: this.view.barWidth, moved: false };
 
-    if (this.tool !== "cursor" && this.tool !== "crosshair") {
+    if (region.kind === "separator") {
+      this.dragging = { ...base, mode: "separator", separatorIndex: region.index, startHeights: this.panes.map((_, i) => this.paneOuter(i).bottom - this.paneOuter(i).top) };
+      this.updateCursor();
+      return;
+    }
+    if (region.kind === "priceAxis") {
+      const pane = this.panes[region.paneIndex];
+      this.dragging = { ...base, mode: "priceAxis", paneId: pane.id, startScale: { min: pane.min, max: pane.max } };
+      this.updateCursor();
+      return;
+    }
+    if (region.kind === "timeAxis") {
+      this.dragging = { ...base, mode: "timeAxis" };
+      this.updateCursor();
+      return;
+    }
+    if (region.kind === "corner") {
+      // The "A" box toggles auto-scale of the price pane (TradingView-style).
+      if (this.priceScales.has("main")) this.priceScales.delete("main");
+      else {
+        const main = this.mainPane();
+        this.priceScales.set("main", { auto: false, min: main.min, max: main.max });
+      }
+      this.requestRender();
+      this.viewChanged();
+      return;
+    }
+    if (region.kind !== "plot") return;
+
+    if (this.isDrawingTool()) {
+      if (region.paneIndex !== 0) return; // objects live on the price pane
       this.autoFollow = false;
+      this.emitRealtime();
       if (this.isDragTool(this.tool)) {
         this.isBrushing = true;
         this.draftType = this.tool;
-        this.draft = [{ time, price }];
-        this.callbacks.onDraftChange?.(true);
+        this.draft = [{ time: this.timeAtIndex(this.indexForX(x)), price }];
+        this.callbacks.onDraftChange?.(this.draftProgress());
         return;
       }
       const point = this.snapPoint({ time, price });
@@ -2295,134 +3401,306 @@ export class ChartEngine {
       }
       this.draft.push(point);
       this.draftType = this.tool;
-      this.callbacks.onDraftChange?.(true);
-      if (needed !== VARIABLE_POINTS && this.draft.length >= needed) this.commitDraft();
-      return;
-    }
-
-    const hit = this.hitTest(x, y);
-    if (hit) {
-      this.selectedId = hit.drawing.id;
-      this.callbacks.onSelectionChange?.(hit.drawing.id);
-      this.dragging = {
-        mode: hit.pointIndex !== null ? "point" : "object",
-        startX: x,
-        startY: y,
-        startOffset: this.view.offset,
-        pointIndex: hit.pointIndex ?? undefined,
-        original: { ...hit.drawing, points: hit.drawing.points.map((p) => ({ ...p })) },
-      };
+      if (this.draft.length === 1 && needed === 2) this.draftPress = { x, y };
+      if (needed !== VARIABLE_POINTS && this.draft.length >= needed) {
+        this.commitDraft();
+        return;
+      }
+      this.callbacks.onDraftChange?.(this.draftProgress());
       this.requestRender();
       return;
     }
-    this.selectedId = null;
-    this.callbacks.onSelectionChange?.(null);
-    this.dragging = { mode: "pan", startX: x, startY: y, startOffset: this.view.offset };
+
+    const hit = region.paneIndex === 0 ? this.hitTest(x, y) : null;
+    if (hit) {
+      this.selectedId = hit.drawing.id;
+      this.callbacks.onSelectionChange?.(hit.drawing.id);
+      const movable = !hit.drawing.locked && !this.options.drawingsLocked;
+      this.dragging = movable
+        ? {
+            ...base,
+            mode: hit.pointIndex !== null ? "point" : "object",
+            pointIndex: hit.pointIndex ?? undefined,
+            original: { ...hit.drawing, points: hit.drawing.points.map((p) => ({ ...p })) },
+          }
+        : { ...base, mode: "pan", paneId: this.panes[region.paneIndex]?.id, startScale: this.scaleSnapshot(region.paneIndex) };
+    } else {
+      if (this.selectedId) {
+        this.selectedId = null;
+        this.callbacks.onSelectionChange?.(null);
+      }
+      this.dragging = { ...base, mode: "pan", paneId: this.panes[region.paneIndex]?.id, startScale: this.scaleSnapshot(region.paneIndex) };
+    }
+    if (e.pointerType === "touch") this.startLongPress(e.clientX, e.clientY);
+    this.updateCursor();
+    this.requestRender();
+  }
+
+  private scaleSnapshot(paneIndex: number): { min: number; max: number } | undefined {
+    const pane = this.panes[paneIndex];
+    return pane && this.priceScales.has(pane.id) ? { min: pane.min, max: pane.max } : undefined;
   }
 
   private handlePointerMove(e: PointerEvent): void {
     if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 2 && this.pinchStart) {
       const [a, b] = [...this.pointers.values()];
-      const distance = Math.hypot(a.x - b.x, a.y - b.y);
-      const ratio = this.pinchStart.distance / Math.max(1, distance);
-      const nextWidth = clamp(this.pinchStart.barWidth * ratio, 1.5, 60);
-      this.view.barWidth = nextWidth;
+      const rect = this.canvas.getBoundingClientRect();
+      const distance = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      const midX = (a.x + b.x) / 2 - rect.left;
+      const plotW = this.width - AXIS_W;
+      // Fingers apart → wider bars (zoom in). The bar under the midpoint follows the fingers (pinch + pan).
+      const next = clamp(this.pinchStart.barWidth * (distance / this.pinchStart.distance), MIN_BAR_W, MAX_BAR_W);
+      this.view.barWidth = next;
+      this.view.offset = this.pinchStart.anchorIndex + (plotW - midX - next / 2) / next;
+      this.clampOffset();
+      this.autoFollow = this.lastBarVisible();
       this.hover = null;
       this.requestRender();
+      this.viewChanged();
       return;
     }
 
+    if (!this.panes.length) this.layoutPanes();
     const { x, y, price } = this.pointFromEvent(e);
+    if (this.longPress && Math.hypot(e.clientX - this.longPress.x, e.clientY - this.longPress.y) > 8) this.cancelLongPress();
     const plotW = this.width - AXIS_W;
     const inside = x >= 0 && x <= plotW && y >= 0 && y <= this.height - TIME_H;
 
     if (this.dragging) {
-      if (this.dragging.mode === "pan") {
-        const dx = x - this.dragging.startX;
-        this.view.offset = this.dragging.startOffset + dx / this.view.barWidth;
-        this.autoFollow = false;
-        this.callbacks.onViewChange?.(this.visibleBars());
-      } else if (this.dragging.original) {
-        const original = this.dragging.original;
-        const dxBars = -(x - this.dragging.startX) / this.view.barWidth;
-        const newPoints = original.points.map((p) => ({ ...p }));
-        if (this.dragging.mode === "point" && this.dragging.pointIndex !== undefined) {
-          const idx = this.dragging.pointIndex;
-          newPoints[idx] = this.snapPoint({
-            time: this.timeForIndex(Math.round(this.indexForTime(original.points[idx].time) + dxBars)),
-            price: this.priceForY(y),
-          });
-        } else {
-          const dPrice = this.priceForY(y) - this.priceForY(this.dragging.startY);
-          const dTime = dxBars * this.stepMs();
-          for (let i = 0; i < newPoints.length; i++) {
-            newPoints[i] = {
-              time: original.points[i].time + dTime,
-              price: original.points[i].price + dPrice,
-            };
+      const drag = this.dragging;
+      const dx = x - drag.startX;
+      const dy = y - drag.startY;
+      if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
+      switch (drag.mode) {
+        case "pan": {
+          this.view.offset = drag.startOffset - dx / this.view.barWidth;
+          this.clampOffset();
+          // Vertical pan only when the user already took manual control of that pane's scale.
+          const pane = this.panes.find((p) => p.id === drag.paneId);
+          if (pane && drag.startScale && this.priceScales.has(pane.id)) {
+            this.shiftScale(pane, drag.startScale, dy);
           }
+          this.autoFollow = this.lastBarVisible();
+          this.viewChanged();
+          break;
         }
-        const updated = this.drawings.map((d) =>
-          d.id === original.id ? { ...d, points: newPoints } : d,
-        );
-        this.drawings = updated;
-        this.callbacks.onDrawingsChange?.(updated);
+        case "priceAxis": {
+          const pane = this.panes.find((p) => p.id === drag.paneId);
+          if (pane && drag.startScale) {
+            // Drag down expands the range (zoom out), drag up compresses it (zoom in), around the centre.
+            const factor = Math.exp(dy * 0.006);
+            const center = this.usesLog(pane) && drag.startScale.min > 0
+              ? Math.sqrt(drag.startScale.min * drag.startScale.max)
+              : (drag.startScale.min + drag.startScale.max) / 2;
+            this.scalePane(pane, factor, center, drag.startScale);
+            this.viewChanged();
+          }
+          break;
+        }
+        case "timeAxis": {
+          // Drag left stretches the bars (zoom in), drag right compresses them; the right edge stays fixed.
+          const next = clamp(drag.startBarWidth * Math.exp(-dx / 160), MIN_BAR_W, MAX_BAR_W);
+          this.view.barWidth = next;
+          this.view.offset = drag.startOffset;
+          this.clampOffset();
+          this.autoFollow = this.lastBarVisible();
+          this.viewChanged();
+          break;
+        }
+        case "separator": {
+          this.dragSeparator(drag, dy);
+          break;
+        }
+        case "point":
+        case "object": {
+          if (!drag.original || !drag.moved) break;
+          const original = drag.original;
+          const dxBars = Math.round(dx / this.view.barWidth);
+          const newPoints = original.points.map((p) => ({ ...p }));
+          if (drag.mode === "point" && drag.pointIndex !== undefined) {
+            const idx = drag.pointIndex;
+            newPoints[idx] = this.snapPoint({
+              time: this.timeForIndex(this.indexForTime(original.points[idx].time) + dxBars),
+              price: this.priceForY(this.yForPrice(original.points[idx].price) + dy),
+            });
+          } else {
+            for (let i = 0; i < newPoints.length; i++) {
+              const p = original.points[i];
+              newPoints[i] = {
+                time: this.timeAtIndex(this.indexForTime(p.time) + dxBars),
+                price: this.priceForY(this.yForPrice(p.price) + dy),
+              };
+            }
+          }
+          const updated = this.drawings.map((d) => (d.id === original.id ? { ...d, points: newPoints } : d));
+          this.drawings = updated;
+          this.callbacks.onDrawingsChange?.(updated, false);
+          break;
+        }
       }
-      this.requestRender();
       if (inside) this.hover = { x, y, index: Math.round(this.indexForX(x)) };
+      this.updateCursor();
+      this.requestRender();
       return;
     }
 
     if (this.isBrushing && this.isDragTool(this.draftType)) {
       const last = this.draft[this.draft.length - 1];
       const lp = last ? this.drawingCoords([last])[0] : null;
-      if (!lp || Math.hypot(lp.x - x, lp.y - y) >= 2) this.draft.push({ time: this.timeForIndex(this.indexForX(x)), price });
+      if (!lp || Math.hypot(lp.x - x, lp.y - y) >= 2) this.draft.push({ time: this.timeAtIndex(this.indexForX(x)), price: this.priceForY(y) });
+      this.hover = { x, y, index: Math.round(this.indexForX(x)) };
       this.requestRender();
       return;
     }
 
-    if (this.draft.length && this.hover) {
-      // live preview handled in render via hover
+    const region = this.regionAt(x, y);
+    let over: "body" | "handle" | null = null;
+    let hoverId: string | null = null;
+    if (!this.isDrawingTool() && region.kind === "plot" && region.paneIndex === 0) {
+      const hit = this.hitTest(x, y);
+      if (hit) {
+        over = hit.pointIndex !== null ? "handle" : "body";
+        hoverId = hit.drawing.id;
+      }
     }
+    if (hoverId !== this.hoverDrawingId) this.hoverDrawingId = hoverId;
+    const axisHover = region.kind === "priceAxis" ? region.paneIndex : region.kind === "timeAxis" ? -1 : null;
+    if (axisHover !== this.axisHover) {
+      this.axisHover = axisHover;
+      this.requestRender();
+    }
+    this.updateCursor(region, over);
 
     if (inside) {
       const index = Math.max(0, Math.min(this.bars.length - 1, Math.round(this.indexForX(x))));
       this.hover = { x, y, index };
       const candle = this.bars[index];
       if (candle) {
-        this.callbacks.onHover?.({
-          index,
-          candle,
-          price,
-          x,
-          y,
-          paneId: (this.panes.find((p) => y >= p.top && y <= p.top + p.height) ?? this.mainPane()).id,
-        });
+        this.callbacks.onHover?.({ index, candle, price, x, y, paneId: (this.panes[this.paneIndexAt(y)] ?? this.mainPane()).id });
       }
       this.requestRender();
     } else if (this.hover) {
       this.hover = null;
       this.callbacks.onHover?.(null);
       this.requestRender();
+    } else if (region.kind === "priceAxis" || region.kind === "timeAxis") {
+      this.requestRender();
     }
-    void plotW;
+  }
+
+  private handlePointerLeave(e: PointerEvent): void {
+    if (this.dragging || this.pointers.has(e.pointerId)) return;
+    this.hoverDrawingId = null;
+    this.axisHover = null;
+    if (this.hover) {
+      this.hover = null;
+      this.callbacks.onHover?.(null);
+    }
+    this.requestRender();
+  }
+
+  /** Moves a manual price range by a pixel delta (vertical panning). */
+  private shiftScale(pane: PaneRect, start: { min: number; max: number }, dy: number): void {
+    const log = this.usesLog(pane) && start.min > 0;
+    if (log) {
+      const lmin = Math.log(start.min);
+      const lmax = Math.log(start.max);
+      const d = ((lmax - lmin) * dy) / pane.height;
+      this.priceScales.set(pane.id, { auto: false, min: Math.exp(lmin + d), max: Math.exp(lmax + d) });
+    } else {
+      const d = ((start.max - start.min) * dy) / pane.height;
+      this.priceScales.set(pane.id, { auto: false, min: start.min + d, max: start.max + d });
+    }
+  }
+
+  private dragSeparator(drag: DragState, dy: number): void {
+    const i = drag.separatorIndex ?? 1;
+    const heights = (drag.startHeights ?? []).slice();
+    if (heights.length < 2 || i < 1 || i >= heights.length) return;
+    const minAbove = i - 1 === 0 ? Math.min(MIN_MAIN_H, (this.height - TIME_H) * 0.5) : MIN_SUB_H;
+    const pair = heights[i - 1] + heights[i];
+    const above = clamp(heights[i - 1] + dy, minAbove, pair - MIN_SUB_H);
+    heights[i - 1] = above;
+    heights[i] = pair - above;
+    const total = heights.reduce((a, b) => a + b, 0) || 1;
+    const weights = { ...(this.options.paneWeights ?? {}) };
+    this.panes.forEach((p, k) => {
+      weights[this.paneKinds[k] ?? p.id] = heights[k] / total;
+    });
+    this.options = { ...this.options, paneWeights: weights };
   }
 
   private handlePointerUp(e: PointerEvent): void {
     this.pointers.delete(e.pointerId);
-    if (this.pointers.size < 2) this.pinchStart = null;
+    this.cancelLongPress();
+    if (this.pointers.size < 2 && this.pinchStart) {
+      this.pinchStart = null;
+      // Remaining finger continues as a fresh gesture only after it is lifted.
+      this.dragging = null;
+      return;
+    }
     if (this.isBrushing && this.isDragTool(this.draftType)) {
       this.isBrushing = false;
       if (this.draft.length >= 2) this.commitDraft();
       else this.cancelDraft();
       return;
     }
+    if (this.draftPress && this.draft.length === 1 && this.isDrawingTool() && pointsNeeded(this.tool) === 2) {
+      // Press-drag-release creates a two-point object in one gesture.
+      const { x, y, price, time } = this.pointFromEvent(e);
+      if (Math.hypot(x - this.draftPress.x, y - this.draftPress.y) >= 8) {
+        this.draftPress = null;
+        this.draft.push(this.snapPoint({ time, price }));
+        this.commitDraft();
+        return;
+      }
+    }
+    this.draftPress = null;
+    const drag = this.dragging;
     this.dragging = null;
+    if (drag) {
+      if ((drag.mode === "object" || drag.mode === "point") && drag.moved) {
+        this.callbacks.onDrawingsChange?.(this.drawings, true);
+      } else if (drag.mode === "separator" && drag.moved) {
+        this.callbacks.onPaneWeightsChange?.({ ...this.options.paneWeights });
+      } else if (drag.mode === "pan" && !drag.moved && e.pointerType !== "mouse") {
+        // tap: nothing else to do
+      }
+    }
+    this.updateCursor();
+    this.requestRender();
   }
 
-  private handleDoubleClick(): void {
-    if (this.draftType && pointsNeeded(this.draftType) === VARIABLE_POINTS) this.finishVariableDraft();
+  private handleDoubleClick(e: MouseEvent): void {
+    this.layoutPanes();
+    const { x, y } = this.localPoint(e);
+    const region = this.regionAt(x, y);
+    if (this.draftType && pointsNeeded(this.draftType) === VARIABLE_POINTS) {
+      this.finishVariableDraft();
+      return;
+    }
+    if (region.kind === "priceAxis") {
+      this.autoScale(this.panes[region.paneIndex]?.id);
+      return;
+    }
+    if (region.kind === "timeAxis") {
+      const keepScales = new Map(this.priceScales);
+      this.resetView(false);
+      this.priceScales = keepScales;
+      this.viewChanged();
+      return;
+    }
+    if (region.kind === "separator") {
+      this.options = { ...this.options, paneWeights: {} };
+      this.callbacks.onPaneWeightsChange?.({});
+      this.requestRender();
+      return;
+    }
+    if (region.kind === "plot" && region.paneIndex === 0 && !this.isDrawingTool()) {
+      const hit = this.hitTest(x, y);
+      if (hit && ["text", "note", "callout", "priceLabel"].includes(hit.drawing.type)) this.callbacks.onRequestText?.(hit.drawing);
+    }
   }
 
   /** Commits an open-ended draft (polygon / polyline / path) after removing double-click duplicates. */
@@ -2440,20 +3718,45 @@ export class ChartEngine {
   }
 
   private handleWheel(e: WheelEvent): void {
+    // Only the chart consumes the wheel: page scroll/zoom stay normal everywhere else.
     e.preventDefault();
-    const rect = this.canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
+    if (!this.bars.length) return;
+    this.layoutPanes();
+    const { x, y } = this.localPoint(e);
+    const region = this.regionAt(x, y);
+    const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? this.height : 1;
+    const dy = e.deltaY * unit;
+    const dx = e.deltaX * unit;
+
+    if (region.kind === "priceAxis") {
+      // Wheel over the price scale: vertical zoom of that pane around the price under the pointer.
+      const pane = this.panes[region.paneIndex];
+      if (!pane || dy === 0) return;
+      const factor = clamp(Math.exp(dy * 0.0018), 0.5, 2);
+      this.scalePane(pane, factor, this.yToValue(y, pane));
+      this.requestRender();
+      this.viewChanged();
+      return;
+    }
+    if (region.kind === "corner" || region.kind === "none") return;
+
     const plotW = this.width - AXIS_W;
-    if (x > plotW) return;
-    const anchorIndex = this.indexForX(x);
-    const factor = e.deltaY > 0 ? 0.88 : 1.12;
-    const next = clamp(this.view.barWidth * factor, 1.5, 60);
-    this.view.barWidth = next;
-    // Keep the bar under the cursor pinned while zooming.
-    this.view.offset = anchorIndex + (plotW - x - next / 2) / next;
-    this.autoFollow = false;
-    this.callbacks.onViewChange?.(this.visibleBars());
+    if (!e.ctrlKey && (e.shiftKey || Math.abs(dx) > Math.abs(dy))) {
+      // Horizontal trackpad swipe or Shift+wheel: scroll through time.
+      const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+      this.view.offset += delta / this.view.barWidth;
+      this.clampOffset();
+      this.autoFollow = this.lastBarVisible();
+    } else {
+      if (dy === 0) return;
+      // Wheel over the plot / time axis: horizontal (time) zoom anchored on the bar under the pointer.
+      // Ctrl+wheel is a trackpad pinch: same zoom, finer steps.
+      const factor = clamp(Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0018)), 0.5, 2);
+      this.zoomAt(clamp(x, 0, plotW), factor);
+    }
+    this.hover = region.kind === "plot" ? { x, y, index: Math.round(this.indexForX(x)) } : this.hover;
     this.requestRender();
+    this.viewChanged();
   }
 
   private handleKey(e: KeyboardEvent): void {
@@ -2463,70 +3766,68 @@ export class ChartEngine {
       return;
     }
     if (e.key === "Escape") {
-      this.cancelDraft();
-      this.setTool("cursor");
+      if (this.isDrawingTool() || this.draft.length) {
+        this.draft = [];
+        this.draftType = null;
+        this.draftPress = null;
+        this.isBrushing = false;
+        this.finishTool(true);
+        this.requestRender();
+      } else if (this.selectedId) {
+        this.select(null);
+      }
       return;
     }
     if ((e.key === "Delete" || e.key === "Backspace") && this.selectedId) {
       e.preventDefault();
+      const d = this.drawings.find((x) => x.id === this.selectedId);
+      if (d?.locked) return;
       this.deleteSelected();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const step = (e.shiftKey ? 10 : 1) * (e.key === "ArrowLeft" ? -1 : 1);
+      this.view.offset += step;
+      this.clampOffset();
+      this.autoFollow = this.lastBarVisible();
+      this.requestRender();
+      this.viewChanged();
+    } else if (e.key === "+" || e.key === "=") {
+      e.preventDefault();
+      this.zoomBy(1.25);
+    } else if (e.key === "-" || e.key === "_") {
+      e.preventDefault();
+      this.zoomBy(0.8);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      this.scrollToRealtime();
     }
   }
 
   private commitDraft(): void {
     if (!this.draftType) return;
     const type = this.draftType as Drawing["type"];
-    const color: Partial<Record<string, string>> = {
-      longPosition: this.theme.up,
-      shortPosition: this.theme.down,
-      highlighter: "#facc15",
-      gannFan: "#a78bfa",
-      gannBox: "#a78bfa",
-      gannSquare: "#a78bfa",
-      elliottImpulse: "#f59e0b",
-      elliottCorrection: "#f59e0b",
-      abcd: "#22c55e",
-      headShoulders: "#ef4444",
-      regression: "#38bdf8",
-      barsPattern: "#94a3b8",
-    };
-    const style: Drawing["style"] = {
-      color: color[type] ?? "#38bdf8",
-      lineWidth: type === "highlighter" ? 14 : 1.5,
-      lineStyle: "solid",
-      fillOpacity: type === "highlighter" ? 0.35 : 0.12,
-      textColor: this.theme.text,
-      fontSize: 12,
-    };
-    const fibDefaults: Partial<Record<string, number[]>> = {
-      fibRetracement: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1],
-      fibExtensionLevels: FIB_EXTENSION_RATIOS,
-      fibExtension: [0, 0.618, 1, 1.272, 1.618, 2, 2.618],
-      fibFan: [0.236, 0.382, 0.5, 0.618, 0.786, 1],
-      fibArcs: [0.382, 0.5, 0.618, 1],
-      fibChannel: [0, 0.382, 0.618, 1, 1.618],
-    };
-    const texts: Partial<Record<string, string>> = { text: "Text", note: "Note", callout: "Callout" };
-    const drawing: Drawing = {
-      id: `d_${Math.random().toString(36).slice(2, 9)}`,
-      type,
-      points: this.draft.slice(),
-      style,
-      createdAt: Date.now(),
-      text: texts[type],
-      fibRatios: fibDefaults[type],
-    };
+    const drawing = this.buildDrawing(type, this.draft);
     const next = [...this.drawings, drawing];
     this.drawings = next;
     this.selectedId = drawing.id;
-    this.callbacks.onDrawingsChange?.(next);
-    this.callbacks.onSelectionChange?.(drawing.id);
-    if (type === "text" || type === "note" || type === "callout") this.callbacks.onRequestText?.(drawing);
     this.draft = [];
     this.draftType = null;
-    this.callbacks.onDraftChange?.(false);
+    this.draftPress = null;
+    this.callbacks.onDrawingsChange?.(next, true);
+    this.callbacks.onSelectionChange?.(drawing.id);
+    if (type === "text" || type === "note" || type === "callout") this.callbacks.onRequestText?.(drawing);
+    this.finishTool(false);
     this.requestRender();
   }
+}
+
+let idCounter = 0;
+function newDrawingId(): string {
+  idCounter = (idCounter + 1) % 1_000_000;
+  return `d_${Date.now().toString(36)}${idCounter.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
 function formatDuration(ms: number): string {
@@ -2538,6 +3839,31 @@ function formatDuration(ms: number): string {
   if (h < 48) return `${sign}${h}h ${m % 60}m`;
   const d = Math.floor(h / 24);
   return `${sign}${d}d ${h % 24}h`;
+}
+
+function pointInPolygon(x: number, y: number, poly: Array<{ x: number; y: number }>): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi || 1e-9) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function localDayKey(t: number): number {
+  const d = new Date(t);
+  return d.getFullYear() * 400 + d.getMonth() * 32 + d.getDate();
+}
+
+function formatIndicatorValue(v: number): string {
+  const abs = Math.abs(v);
+  if (abs >= 1e6) return formatCompactAxis(v);
+  if (abs >= 1000) return v.toFixed(1);
+  if (abs >= 1) return v.toFixed(2);
+  return v.toPrecision(3);
 }
 
 function clamp(n: number, min: number, max: number): number {
@@ -2561,6 +3887,17 @@ function formatCompactAxis(n: number): string {
   if (abs >= 1e3) return `${(n / 1e3).toFixed(2)}K`;
   if (abs > 0 && abs < 0.01) return n.toPrecision(3);
   return n.toFixed(2);
+}
+
+/** Black or white text, whichever reads better on the given background colour. */
+function readableOn(hex: string): string {
+  const clean = hex.replace("#", "");
+  if (clean.length !== 6) return "#0b1220";
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.55 ? "#0b1220" : "#ffffff";
 }
 
 function hexWithAlpha(hex: string, alpha: number): string {

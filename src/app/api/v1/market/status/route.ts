@@ -1,6 +1,6 @@
 import { providerStatuses } from "@/lib/providers";
 import { isForexOpen, activeSessions } from "@/lib/market/sessions";
-import { ok } from "@/lib/api/respond";
+import { internalError, ok } from "@/lib/api/respond";
 import { workerStatus } from "@/server/alertWorker";
 import { databasePath } from "@/server/db";
 import { pushConfigured } from "@/server/push";
@@ -8,6 +8,14 @@ import { pushConfigured } from "@/server/push";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  try {
+    return status();
+  } catch (err) {
+    return internalError("GET /api/v1/market/status", err);
+  }
+}
+
+function status() {
   const now = Date.now();
   return ok({
     serverTime: now,

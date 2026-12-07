@@ -144,7 +144,7 @@ export function MarketsBrowser({ initialClass = "crypto" }: { initialClass?: Ass
                   <td className="num text-right">
                     {q && Number.isFinite(q.price) && q.price > 0
                       ? q.price.toFixed(i.pricePrecision)
-                      : q?.status === "not_configured" || q?.status === "error"
+                      : q?.status === "not_configured" || q?.status === "unavailable" || q?.status === "error"
                         ? "—"
                         : "…"}
                   </td>

@@ -4,9 +4,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ProviderCatalogEntry, ProviderSection } from "@/lib/providers/catalog";
 import { Btn, Toggle } from "@/components/ui";
 import { Icon } from "@/components/icons";
+import { ChartPreferences } from "../chart/ChartPreferences";
+import { GlobalEmaEditor } from "../chart/GlobalEmaEditor";
 import { toast } from "@/components/toast";
 import { useAppStore } from "@/store/useAppStore";
 import { flushStateSync, onSyncState, type SyncState } from "@/lib/client/serverStorage";
+import type { ProviderUsage } from "@/lib/client/api";
+import { LiveProviderUsage } from "@/components/ProviderUsage";
 
 interface ProviderState {
   id: string;
@@ -14,35 +18,72 @@ interface ProviderState {
   environment: string | null;
   configured: boolean;
   missing: string[];
-  credentialSource: "settings" | "env" | "none";
+  credentialSource: "settings" | "env" | "public" | "none";
+  fieldSources: Record<string, "env" | "settings">;
+  envVars: Record<string, string>;
+  enabledVar: string | null;
+  environmentVar: string | null;
+  enabledSource: "env" | "settings" | "default";
+  environmentSource: "env" | "settings" | "default";
+  shadowed: string[];
+  envIssues: string[];
+  /** Masked hints of the encrypted copies saved in Settings. */
   storedFields: Record<string, string>;
   lastTestAt: number | null;
   lastTestOk: boolean | null;
   lastTestMessage: string | null;
+  lastTestStatus: string | null;
   lastSuccessAt: number | null;
 }
 
-interface Usage {
-  requestsToday: number;
-  rateLimitedToday: number;
-  perDay: number | null;
-  perMinute: number | null;
-  usedThisMinute: number;
-  remainingToday: number | null;
-  limited: boolean;
+interface KeyHealth {
+  present: boolean;
+  format: string;
+  storedCount: number;
+  decryptsStored: boolean | null;
+  message: string;
 }
 
-type ProviderRow = ProviderCatalogEntry & { state?: ProviderState; usage?: Usage };
+const TEST_STATUS: Record<string, { label: string; color: string }> = {
+  connected: { label: "CONNECTED", color: "var(--up)" },
+  not_configured: { label: "NOT CONFIGURED", color: "var(--warn)" },
+  disabled: { label: "DISABLED", color: "var(--text-muted)" },
+  auth_failed: { label: "AUTHENTICATION FAILED", color: "var(--down)" },
+  rate_limited: { label: "RATE LIMITED", color: "var(--down)" },
+  data_unavailable: { label: "DATA UNAVAILABLE", color: "var(--warn)" },
+  disconnected: { label: "DISCONNECTED", color: "var(--down)" },
+};
+
+const SOURCE_LABEL: Record<ProviderState["credentialSource"], string> = {
+  env: "Configured through .env.local",
+  settings: "Encrypted app settings",
+  public: "Public API · no key",
+  none: "Not configured",
+};
+
+type ProviderRow = ProviderCatalogEntry & { state?: ProviderState; usage?: ProviderUsage };
 
 const SECTIONS: Array<{ id: ProviderSection; label: string; hint: string }> = [
   { id: "crypto", label: "Crypto providers", hint: "Public exchange APIs. No account or key required." },
   { id: "forex", label: "Forex providers", hint: "ECB reference rates work without a key. Live bid/ask needs OANDA or Twelve Data." },
   { id: "commodity", label: "Commodity providers", hint: "No free exchange-futures feed exists. Free options are OANDA CFDs and Alpha Vantage end-of-day series." },
-  { id: "news", label: "News providers", hint: "No news feed is wired into the UI yet. Alpha Vantage's free key covers news, but it shares the 25 requests/day budget." },
-  { id: "calendar", label: "Economic calendar providers", hint: "Twelve Data calendar access depends on your plan. The app never invents events." },
 ];
 
-type Tab = "providers" | "notifications" | "data";
+/** Modules with no working free provider (verified 2026-12-06), shown so nobody looks for a missing setting. */
+const UNAVAILABLE: Array<{ id: string; label: string; text: string }> = [
+  {
+    id: "calendar",
+    label: "Economic calendar",
+    text: "Unavailable: Twelve Data removed /economic_calendar (HTTP 404) and Alpha Vantage has no calendar function. No events are invented; nothing to configure.",
+  },
+  {
+    id: "news",
+    label: "News",
+    text: "Unavailable: no news integration is implemented. Alpha Vantage NEWS_SENTIMENT is a premium (paid) function. Nothing to configure.",
+  },
+];
+
+type Tab = "providers" | "chart" | "notifications" | "data";
 
 function ago(ts: number | null): string {
   if (!ts) return "never";
@@ -64,13 +105,15 @@ export function SettingsPage({ initialTab = "providers" }: { initialTab?: Tab })
   const [tab, setTab] = useState<Tab>(initialTab);
   const [rows, setRows] = useState<ProviderRow[]>([]);
   const [keyPresent, setKeyPresent] = useState(true);
+  const [keyHealth, setKeyHealth] = useState<KeyHealth | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     try {
-      const data = await api<{ providers: ProviderRow[]; encryptionKeyPresent: boolean }>("/api/v1/settings/providers");
+      const data = await api<{ providers: ProviderRow[]; encryptionKeyPresent: boolean; encryptionKey: KeyHealth }>("/api/v1/settings/providers");
       setRows(data.providers);
       setKeyPresent(data.encryptionKeyPresent);
+      setKeyHealth(data.encryptionKey);
     } catch (err) {
       toast("Could not load providers", err instanceof Error ? err.message : "", "down");
     } finally {
@@ -80,11 +123,12 @@ export function SettingsPage({ initialTab = "providers" }: { initialTab?: Tab })
 
   useEffect(() => {
     let alive = true;
-    api<{ providers: ProviderRow[]; encryptionKeyPresent: boolean }>("/api/v1/settings/providers")
+    api<{ providers: ProviderRow[]; encryptionKeyPresent: boolean; encryptionKey: KeyHealth }>("/api/v1/settings/providers")
       .then((data) => {
         if (!alive) return;
         setRows(data.providers);
         setKeyPresent(data.encryptionKeyPresent);
+        setKeyHealth(data.encryptionKey);
       })
       .catch((err) => toast("Could not load providers", err instanceof Error ? err.message : "", "down"))
       .finally(() => alive && setLoading(false));
@@ -99,6 +143,7 @@ export function SettingsPage({ initialTab = "providers" }: { initialTab?: Tab })
         {(
           [
             ["providers", "Data providers", "layers"],
+            ["chart", "Chart & theme", "sliders"],
             ["notifications", "Notifications", "bell"],
             ["data", "Data & backup", "download"],
           ] as Array<[Tab, string, string]>
@@ -121,12 +166,23 @@ export function SettingsPage({ initialTab = "providers" }: { initialTab?: Tab })
                 APP_ENCRYPTION_KEY is missing. Stop the app and run <code>npm run setup</code>, then start it again. Keys cannot be saved
                 without it.
               </div>
+            ) : keyHealth && (keyHealth.decryptsStored === false || keyHealth.format === "passphrase" || keyHealth.format === "too-short") ? (
+              <div
+                className="panel rounded-md p-3 text-[12px]"
+                data-testid="encryption-key-warning"
+                style={{ color: keyHealth.decryptsStored === false ? "var(--down)" : "var(--warn)" }}
+              >
+                {keyHealth.message}
+              </div>
             ) : null}
-            <div className="panel rounded-md p-3 text-[11px] leading-relaxed text-[var(--text-muted)]">
-              Keys are encrypted with AES-256-GCM and stored in <code className="text-[var(--text-dim)]">data/devxtrades.db</code>. The
-              encryption key lives in <code className="text-[var(--text-dim)]">.env.local</code>. Keys are never sent back to the
-              browser: after saving you only see the last 4 characters. <b className="text-[var(--text-dim)]">Test</b> uses the values
-              you typed without saving them. Free-tier request limits are enforced locally, so the app stops before your quota runs out.
+            <div className="panel rounded-md p-3 text-[11px] leading-relaxed text-[var(--text-muted)]" data-testid="provider-precedence">
+              <b className="text-[var(--text-dim)]">Where keys come from</b> (per provider): 1) a value in{" "}
+              <code className="text-[var(--text-dim)]">.env.local</code> (e.g. <code>OANDA_API_KEY</code>) always wins; 2) otherwise the key
+              saved here, encrypted with AES-256-GCM in <code className="text-[var(--text-dim)]">data/devxtrades.db</code>; 3) public
+              providers need no key. Keys are never sent back to the browser: you only see the last 4 characters of a saved key and the
+              variable name of an .env.local key. <b className="text-[var(--text-dim)]">Test</b> uses the values you typed without saving
+              them. Free-tier limits are enforced locally, so the app stops before your quota runs out. Check everything from PowerShell
+              with <code>npm run env:check</code> and <code>npm run providers:check</code>.
             </div>
             {loading ? <p className="text-[12px] text-[var(--text-muted)]">Loading providers…</p> : null}
             {SECTIONS.map((section) => {
@@ -148,6 +204,22 @@ export function SettingsPage({ initialTab = "providers" }: { initialTab?: Tab })
                 </section>
               );
             })}
+            {UNAVAILABLE.map((u) => (
+              <section key={u.id} aria-labelledby={`sec-${u.id}`} data-testid={`unavailable-${u.id}`}>
+                <h2 id={`sec-${u.id}`} className="mb-1.5 text-[12px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">
+                  {u.label}
+                </h2>
+                <p className="panel rounded-md px-3 py-2 text-[11px] text-[var(--text-muted)]">{u.text}</p>
+              </section>
+            ))}
+          </div>
+        ) : null}
+        {tab === "chart" ? (
+          <div className="panel rounded-md p-4" data-testid="chart-settings">
+            <ChartPreferences />
+            <div className="mt-5">
+              <GlobalEmaEditor />
+            </div>
           </div>
         ) : null}
         {tab === "notifications" ? <NotificationSettings /> : null}
@@ -164,31 +236,36 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
   const [envChoice, setEnv] = useState<string | null>(null);
   const env = envChoice ?? st?.environment ?? row.environments?.[0]?.id ?? null;
   const [busy, setBusy] = useState<null | "test" | "save" | "remove" | "toggle">(null);
-  const [result, setResult] = useState<{ ok: boolean; message: string; at: number; unsaved: boolean } | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; status?: string; message: string; at: number; unsaved: boolean } | null>(null);
   const [open, setOpen] = useState(false);
   const keyless = row.fields.length === 0;
   const dirty = Object.values(values).some((v) => v.trim()) || (row.environments && env !== st?.environment);
 
+  const envLocked = st?.enabledSource === "env";
+  const envEnvironment = st?.environmentSource === "env";
   const status: { label: string; color: string } = !st?.enabled
-    ? { label: "DISABLED", color: "var(--text-muted)" }
+    ? TEST_STATUS.disabled
     : !st.configured
-      ? { label: "NOT CONFIGURED", color: "var(--warn)" }
+      ? TEST_STATUS.not_configured
       : row.usage?.limited
-        ? { label: "RATE LIMITED", color: "var(--down)" }
-        : st.lastTestOk === false
-          ? { label: "TEST FAILED", color: "var(--down)" }
-          : st.lastTestOk
-            ? { label: "CONNECTED", color: "var(--up)" }
-            : { label: keyless ? "READY" : "SAVED · UNTESTED", color: "var(--accent)" };
+        ? TEST_STATUS.rate_limited
+        : st.lastTestStatus && TEST_STATUS[st.lastTestStatus]
+          ? TEST_STATUS[st.lastTestStatus]
+          : st.lastTestOk === false
+            ? { label: "TEST FAILED", color: "var(--down)" }
+            : st.lastTestOk
+              ? TEST_STATUS.connected
+              : { label: keyless ? "READY · UNTESTED" : "CONFIGURED · UNTESTED", color: "var(--accent)" };
+  const source = st?.credentialSource ?? (keyless ? "public" : "none");
 
   const test = async () => {
     setBusy("test");
     try {
-      const res = await api<{ ok: boolean; message: string; testedAt: number; testedUnsavedValues: boolean }>(
+      const res = await api<{ ok: boolean; status: string; message: string; testedAt: number; testedUnsavedValues: boolean }>(
         `/api/v1/settings/providers/${row.id}/test`,
         { method: "POST", body: JSON.stringify({ credentials: values, environment: env }) },
       );
-      setResult({ ok: res.ok, message: res.message, at: res.testedAt, unsaved: res.testedUnsavedValues });
+      setResult({ ok: res.ok, status: res.status, message: res.message, at: res.testedAt, unsaved: res.testedUnsavedValues });
       if (!res.testedUnsavedValues) onChanged();
     } catch (err) {
       setResult({ ok: false, message: err instanceof Error ? err.message : "Test failed", at: Date.now(), unsaved: false });
@@ -198,6 +275,18 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
   };
 
   const save = async () => {
+    const typed = row.fields.filter((f) => values[f.key]?.trim());
+    const replacing = typed.filter((f) => st?.storedFields[f.key]);
+    const overridden = typed.filter((f) => st?.fieldSources[f.key] === "env");
+    const warnings = [
+      replacing.length
+        ? `This replaces the saved ${replacing.map((f) => `${f.label} (${st?.storedFields[f.key]})`).join(", ")}.`
+        : "",
+      overridden.length
+        ? `${overridden.map((f) => st?.envVars[f.key]).join(", ")} in .env.local takes precedence, so the saved value is only a fallback until you remove it from .env.local.`
+        : "",
+    ].filter(Boolean);
+    if (warnings.length && !window.confirm(`${warnings.join("\n\n")}\n\nSave ${row.label}?`)) return;
     setBusy("save");
     try {
       await api(`/api/v1/settings/providers/${row.id}`, {
@@ -211,7 +300,7 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
         method: "POST",
         body: "{}",
       });
-      setResult({ ok: res.ok, message: res.message, at: res.testedAt, unsaved: false });
+      setResult({ ok: res.ok, status: (res as { status?: string }).status, message: res.message, at: res.testedAt, unsaved: false });
       onChanged();
     } catch (err) {
       toast("Save failed", err instanceof Error ? err.message : "", "down");
@@ -221,7 +310,9 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
   };
 
   const remove = async () => {
-    if (!window.confirm(`Remove stored settings and keys for ${row.label}?`)) return;
+    const envNote =
+      source === "env" ? " Values in .env.local are not touched: remove them from .env.local yourself if you want them gone." : "";
+    if (!window.confirm(`Remove the encrypted keys and settings saved for ${row.label}? This cannot be undone.${envNote}`)) return;
     setBusy("remove");
     try {
       await api(`/api/v1/settings/providers/${row.id}`, { method: "DELETE" });
@@ -254,6 +345,9 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
         <span className="chip" style={{ color: status.color, background: `color-mix(in srgb, ${status.color} 14%, transparent)` }}>
           {status.label}
         </span>
+        <span className="chip" data-testid={`provider-source-${row.id}`} title="Where this provider's configuration comes from">
+          {SOURCE_LABEL[source]}
+        </span>
         <span className="chip">{row.pricingLabel}</span>
         <span className="hidden min-w-0 flex-1 truncate text-[11px] text-[var(--text-muted)] md:inline">{row.assets}</span>
         <span className="ml-auto flex items-center gap-3 text-[10px] text-[var(--text-muted)]">
@@ -262,7 +356,7 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
               {row.usage.requestsToday}/{row.usage.perDay} today
             </span>
           ) : null}
-          <span title="Last successful data response">data {ago(st?.lastSuccessAt ?? null)}</span>
+          <span title="Last successful data response from this provider">last update {ago(st?.lastSuccessAt ?? null)}</span>
           <Icon name="chevronDown" size={14} className={open ? "rotate-180" : ""} />
         </span>
       </button>
@@ -289,10 +383,24 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
                 </dd>
               </>
             ) : null}
+            <dt className="text-[var(--text-muted)]">Configured via</dt>
+            <dd className="text-[var(--text-dim)]">
+              {SOURCE_LABEL[source]}
+              {st?.enabledVar ? (
+                <span className="text-[var(--text-muted)]">
+                  {" "}
+                  · on/off: {envLocked ? `${st.enabledVar} in .env.local` : `Settings toggle (or ${st.enabledVar})`}
+                </span>
+              ) : null}
+            </dd>
             <dt className="text-[var(--text-muted)]">Last test</dt>
             <dd className="text-[var(--text-dim)]">
-              {st?.lastTestAt ? `${st.lastTestOk ? "OK" : "Failed"} · ${ago(st.lastTestAt)}` : "never"}
+              {st?.lastTestAt
+                ? `${st.lastTestStatus && TEST_STATUS[st.lastTestStatus] ? TEST_STATUS[st.lastTestStatus].label : st.lastTestOk ? "OK" : "Failed"} · ${ago(st.lastTestAt)}`
+                : "never"}
             </dd>
+            <dt className="text-[var(--text-muted)]">Last update</dt>
+            <dd className="text-[var(--text-dim)]">{ago(st?.lastSuccessAt ?? null)}</dd>
             {row.caveat ? (
               <>
                 <dt className="text-[var(--text-muted)]">Note</dt>
@@ -311,7 +419,12 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
               ) : null}
               {row.signupUrl ? (
                 <a className="text-[var(--accent)] hover:underline" href={row.signupUrl} target="_blank" rel="noreferrer noopener">
-                  Get a free key
+                  {row.id === "oanda" ? "Open a free practice account" : "Get a free key"}
+                </a>
+              ) : null}
+              {row.keyUrl ? (
+                <a className="text-[var(--accent)] hover:underline" href={row.keyUrl} target="_blank" rel="noreferrer noopener">
+                  Find my API key
                 </a>
               ) : null}
             </dd>
@@ -330,14 +443,35 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
                 Public API – No key required
               </p>
             ) : null}
+            {source === "env" ? (
+              <p
+                className="rounded border px-2 py-1.5 text-[11px] text-[var(--up)]"
+                style={{ borderColor: "color-mix(in srgb, var(--up) 40%, transparent)" }}
+                data-testid={`provider-env-${row.id}`}
+              >
+                Configured through .env.local (
+                {Object.entries(st?.fieldSources ?? {})
+                  .filter(([, src]) => src === "env")
+                  .map(([k]) => st?.envVars[k])
+                  .join(", ")}
+                ). Edit .env.local and restart DEVXTRADES to change it.
+              </p>
+            ) : null}
+            {st?.envIssues.length ? <p className="text-[10px] text-[var(--warn)]">{st.envIssues.join(" · ")}</p> : null}
             {row.fields.map((f) => {
               const stored = st?.storedFields[f.key];
+              const fromEnv = st?.fieldSources[f.key] === "env";
               return (
                 <label key={f.key} className="flex flex-col gap-1 text-[11px] text-[var(--text-muted)]">
                   <span>
                     {f.label}
                     {f.required ? " *" : ""}
-                    {stored ? <span className="ml-2 text-[var(--up)]">stored {stored}</span> : null}
+                    {fromEnv ? (
+                      <span className="ml-2 text-[var(--up)]">in use: {st?.envVars[f.key]} (.env.local)</span>
+                    ) : stored ? (
+                      <span className="ml-2 text-[var(--up)]">in use: stored {stored}</span>
+                    ) : null}
+                    {fromEnv && stored ? <span className="ml-2 text-[var(--text-muted)]">· fallback stored {stored}</span> : null}
                   </span>
                   <span className="flex gap-1">
                     <input
@@ -347,7 +481,13 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
                       spellCheck={false}
                       name={`${row.id}-${f.key}`}
                       aria-label={`${row.label} ${f.label}`}
-                      placeholder={stored ? "Leave empty to keep the stored value" : f.placeholder}
+                      placeholder={
+                        fromEnv
+                          ? `Set by ${st?.envVars[f.key]} in .env.local (optional fallback)`
+                          : stored
+                            ? "Leave empty to keep the stored value"
+                            : f.placeholder
+                      }
                       value={values[f.key] ?? ""}
                       onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
                     />
@@ -367,8 +507,10 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
             })}
             {row.environments ? (
               <label className="flex flex-col gap-1 text-[11px] text-[var(--text-muted)]">
-                <span>Environment</span>
-                <select className="input" value={env ?? ""} onChange={(e) => setEnv(e.target.value)}>
+                <span>
+                  Environment{envEnvironment ? <span className="ml-2 text-[var(--up)]">set by {st?.environmentVar} in .env.local</span> : null}
+                </span>
+                <select className="input" value={env ?? ""} onChange={(e) => setEnv(e.target.value)} disabled={envEnvironment}>
                   {row.environments.map((e) => (
                     <option key={e.id} value={e.id}>
                       {e.label}
@@ -376,11 +518,6 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
                   ))}
                 </select>
               </label>
-            ) : null}
-            {st?.credentialSource === "env" ? (
-              <p className="text-[10px] text-[var(--warn)]">
-                Currently read from .env.local (legacy). Saving here stores an encrypted copy that takes precedence.
-              </p>
             ) : null}
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
               <Btn onClick={test} disabled={busy !== null}>
@@ -391,13 +528,13 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
                   {busy === "save" ? "Saving…" : "Save"}
                 </Btn>
               ) : null}
-              {!keyless && st?.credentialSource === "settings" ? (
+              {!keyless && Object.keys(st?.storedFields ?? {}).length ? (
                 <Btn variant="danger" onClick={remove} disabled={busy !== null}>
-                  <Icon name="trash" size={13} /> Remove
+                  <Icon name="trash" size={13} /> Remove saved key
                 </Btn>
               ) : null}
-              <span className="ml-auto">
-                <Toggle checked={Boolean(st?.enabled)} onChange={(v) => void toggle(v)} label="Enabled" />
+              <span className="ml-auto" title={envLocked ? `Set by ${st?.enabledVar}=${st?.enabled ? "true" : "false"} in .env.local` : undefined}>
+                <Toggle checked={Boolean(st?.enabled)} onChange={(v) => void toggle(v)} label="Enabled" disabled={envLocked || busy !== null} />
               </span>
             </div>
             {result ? (
@@ -410,6 +547,7 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
                 }}
               >
                 {result.ok ? "✓ " : "✗ "}
+                {result.status && TEST_STATUS[result.status] ? <b>{TEST_STATUS[result.status].label}: </b> : null}
                 {result.message}
                 {result.unsaved ? <span className="text-[var(--text-muted)]"> (typed values, not saved yet)</span> : null}
               </p>
@@ -417,6 +555,11 @@ function ProviderCard({ row, onChanged }: { row: ProviderRow; onChanged: () => v
               <p className="text-[11px] text-[var(--text-muted)]">Last result: {st.lastTestMessage}</p>
             ) : null}
           </form>
+          {row.usage && (row.usage.perMinute || row.usage.perDay) ? (
+            <div className="md:col-span-2">
+              <LiveProviderUsage provider={row.id} initial={row.usage} />
+            </div>
+          ) : null}
         </div>
       ) : null}
     </article>

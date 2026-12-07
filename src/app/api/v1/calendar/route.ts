@@ -1,47 +1,26 @@
-import { twelveData } from "@/lib/providers/twelvedata";
 import { ok } from "@/lib/api/respond";
 import type { NextRequest } from "next/server";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Economic calendar. Only returns provider data when a Twelve Data key with calendar access
- * is configured. No events are invented when the provider is unavailable.
+ * Economic calendar: UNAVAILABLE in this build, stated honestly instead of inventing events.
+ *
+ * Checked 2026-12-06: Twelve Data's `/economic_calendar` (the only calendar this app had wired) now answers
+ * "404 page not found" and is no longer listed in its docs; Alpha Vantage has no economic-calendar function and its
+ * NEWS_SENTIMENT endpoint is premium-only. No other free, documented calendar API is configured, and scraping
+ * calendar websites is out of policy. See FREE_API_RESEARCH.md §1.
  */
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const from = searchParams.get("from") ?? new Date().toISOString().slice(0, 10);
   const to = searchParams.get("to") ?? new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
-
-  if (!twelveData.isConfigured()) {
-    return ok({
-      status: "not_configured",
-      from,
-      to,
-      events: [],
-      missing: twelveData.missingConfig(),
-      note: "Economic calendar requires TWELVEDATA_ENABLED=true with a key whose plan includes /economic_calendar. No events are fabricated.",
-    });
-  }
-
-  try {
-    const events = await twelveData.fetchEconomicCalendar(from, to);
-    return ok({
-      status: events.length ? "ok" : "empty",
-      from,
-      to,
-      events,
-      note: events.length
-        ? "Source: Twelve Data economic calendar. Figures are provider-supplied, not edited."
-        : "Provider returned no events (calendar may not be included in your plan).",
-    });
-  } catch (err) {
-    return ok({
-      status: "error",
-      from,
-      to,
-      events: [],
-      note: err instanceof Error ? err.message : "Calendar provider failed",
-    });
-  }
+  return ok({
+    status: "unavailable",
+    from,
+    to,
+    events: [],
+    note:
+      "No free economic-calendar API is available: Twelve Data removed /economic_calendar (HTTP 404, checked 2026-12-06) and Alpha Vantage offers none. No events are invented.",
+  });
 }
